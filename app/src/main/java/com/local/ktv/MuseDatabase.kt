@@ -93,39 +93,53 @@ class MuseDatabase @JvmOverloads constructor(initialSourceFile: File? = null) {
     fun searchSongsBySingerKeyword(keyword: String?, offset: Int, limit: Int): MutableList<Song> {
         val query = keyword?.trim().orEmpty()
         if (query.isEmpty()) return mutableListOf()
-        val singerArgs = mutableListOf<String>()
-        val singerCondition = textKeywordCondition(
-            query,
-            "sg.",
-            listOf("name", "name_cap", "name_full", "name_trim"),
-            singerArgs,
-        )
+        // 兩段式: 先在 singers(小表) 找出命中歌手 id, 再用 id 反查歌曲。
+        // 原本的 EXISTS 子查詢要對 60 萬首逐一探測, 冷查詢實測 60 秒以上。
+        val singerIds = matchingSingerIds(query)
+        if (singerIds.isEmpty()) return mutableListOf()
+        val placeholders = singerIds.joinToString(",") { "?" }
+        val args = singerIds.toMutableList()
+        args += limit.toString()
+        args += offset.toString()
         return songs(
-            "$SONG_SELECT WHERE s.deleted_at IS NULL AND EXISTS (" +
-                "SELECT 1 FROM song_singer_relations ssr " +
-                "INNER JOIN singers sg ON sg.id=ssr.singer_id " +
-                "WHERE ssr.song_id=s.id AND sg.deleted_at IS NULL AND $singerCondition) " +
-                "$RECOMMEND_ORDER LIMIT ? OFFSET ?",
-            (singerArgs + limit.toString() + offset.toString()).toTypedArray(),
+            "$SONG_SELECT INNER JOIN song_singer_relations ssr ON s.id=ssr.song_id " +
+                "WHERE ssr.singer_id IN ($placeholders) AND s.deleted_at IS NULL " +
+                "GROUP BY s.id $RECOMMEND_ORDER LIMIT ? OFFSET ?",
+            args.toTypedArray(),
         )
+    }
+
+    /** 在 singers 表找出關鍵字命中的歌手 id（上限 [cap] 個, 避免 IN 過長）。 */
+    private fun matchingSingerIds(query: String, cap: Int = 64): MutableList<String> {
+        val db = database?.takeIf { isAvailable() } ?: return mutableListOf()
+        val args = mutableListOf<String>()
+        val condition = textKeywordCondition(
+            query,
+            "",
+            listOf("name", "name_cap", "name_full", "name_trim"),
+            args,
+        )
+        val ids = mutableListOf<String>()
+        runCatching {
+            db.rawQuery(
+                "SELECT id FROM singers WHERE deleted_at IS NULL AND $condition LIMIT $cap",
+                args.toTypedArray(),
+            ).use { cursor -> while (cursor.moveToNext()) ids += cursor.getString(0) }
+        }
+        return ids
     }
 
     fun searchSongsBySingerKeywordCount(keyword: String?): Int {
         val query = keyword?.trim().orEmpty()
         if (query.isEmpty()) return 0
-        val singerArgs = mutableListOf<String>()
-        val singerCondition = textKeywordCondition(
-            query,
-            "sg.",
-            listOf("name", "name_cap", "name_full", "name_trim"),
-            singerArgs,
-        )
+        val singerIds = matchingSingerIds(query)
+        if (singerIds.isEmpty()) return 0
+        val placeholders = singerIds.joinToString(",") { "?" }
         return count(
-            "SELECT COUNT(*) FROM songs s WHERE s.deleted_at IS NULL AND EXISTS (" +
-                "SELECT 1 FROM song_singer_relations ssr " +
-                "INNER JOIN singers sg ON sg.id=ssr.singer_id " +
-                "WHERE ssr.song_id=s.id AND sg.deleted_at IS NULL AND $singerCondition)",
-            singerArgs.toTypedArray(),
+            "SELECT COUNT(DISTINCT ssr.song_id) FROM song_singer_relations ssr " +
+                "INNER JOIN songs s ON s.id=ssr.song_id " +
+                "WHERE ssr.singer_id IN ($placeholders) AND s.deleted_at IS NULL",
+            singerIds.toTypedArray(),
         )
     }
 
