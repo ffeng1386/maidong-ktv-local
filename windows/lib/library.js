@@ -79,6 +79,12 @@ class Library {
       if (!AUDIO_EXT.has(ext)) continue;
       const rel = path.relative(root, full).split(path.sep).join('/');
       const { singer, title } = parseName(entry.name);
+      // 外部伴奏：同名的 .mp3/.flac/.wav 放在影片旁邊（雙軌切換用）
+      let accompaniment = null;
+      for (const audioExt of ['.mp3', '.flac', '.wav', '.m4a']) {
+        const candidate = full.slice(0, full.length - ext.length) + audioExt;
+        if (fs.existsSync(candidate)) { accompaniment = path.relative(root, candidate).split(path.sep).join('/'); break; }
+      }
       out.push({
         id: 'local:' + rel,
         title: title || entry.name,
@@ -87,6 +93,7 @@ class Library {
         category: '本地',
         remote: false,
         ext,
+        accompaniment,
         size: (() => { try { return fs.statSync(full).size; } catch (_) { return 0; } })(),
       });
     }
@@ -109,7 +116,9 @@ class Library {
       const abs = path.resolve(root, rel);
       if (fs.existsSync(abs)) {
         const song = this.songs.find((s) => s.id === 'local:' + rel);
-        return { ...(song || { id: 'local:' + rel, title: path.basename(rel), singer: '' }), path: abs };
+        const base = song || { id: 'local:' + rel, title: path.basename(rel), singer: '' };
+        const accompaniment = base.accompaniment ? path.resolve(root, base.accompaniment) : null;
+        return { ...base, path: abs, accompanimentPath: accompaniment && fs.existsSync(accompaniment) ? accompaniment : null };
       }
     }
     return null;

@@ -4,3 +4,5 @@ data/
 songs/
 *.log
 runtime/
+vlc/
+nul

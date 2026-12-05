@@ -92,7 +92,30 @@ async function tick() {
   try {
     const s = await getState();
     const cur = s.current || null;
+    const nativeMode = s.mode && s.mode !== 'browser';
     document.getElementById('qcount').textContent = s.queueSize ?? 0;
+
+    if (nativeMode) {
+      // 原生播放（mpv / VLC）：瀏覽器只當狀態看板，不播影片
+      video.style.display = 'none';
+      idle.style.display = 'block';
+      const h1 = idle.querySelector('h1');
+      const p = idle.querySelector('p');
+      if (cur) {
+        h1.textContent = cur.title || '';
+        const mins = Math.floor((s.position || 0) / 60);
+        const secs = String(Math.floor((s.position || 0) % 60)).padStart(2, '0');
+        p.textContent = [cur.singer, `${mins}:${secs}`, s.playing ? '播放中' : '已暫停']
+          .filter(Boolean).join('　·　');
+      } else {
+        h1.textContent = '麦动 KTV';
+        p.textContent = `等歌中… 用手機點歌（原生播放：${s.mode.toUpperCase()}）`;
+      }
+      document.getElementById('title').textContent = cur ? cur.title : '';
+      document.getElementById('singer').textContent = cur ? [cur.singer, s.playing ? '播放中' : '已暫停'].filter(Boolean).join(' · ') : '';
+      pokeHud();
+      return;
+    }
 
     if (!cur) {
       if (currentId) { video.removeAttribute('src'); video.load(); currentId = null; }

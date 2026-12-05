@@ -4,7 +4,10 @@
     "songs"
   ],
   "extraRoots": [],
-  "museDb": "",
-  "dataDir": "data",
-  "openBrowser": true
+  "player": "auto",
+  "mpvPath": "mpv\\mpv.exe",
+  "vlcPath": "vlc\\vlc.exe",
+  "vlcPort": 8099,
+  "vlcPassword": "maidong",
+  "dataDir": "data"
 }
