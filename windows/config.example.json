@@ -1,7 +1,7 @@
 {
   "port": 8765,
   "libraryRoots": [
-    "D:\\KTV\\songs"
+    "songs"
   ],
   "extraRoots": [],
   "museDb": "",

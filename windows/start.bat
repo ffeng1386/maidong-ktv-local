@@ -5,8 +5,14 @@ rem 2) 用 Edge Kiosk 全螢幕打開播放頁 /tv
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-where node >nul 2>nul
-if errorlevel 1 (
+rem 優先用資料夾內附的 node（免安裝版），沒有才找系統的
+set "NODE="
+if exist "%~dp0runtime\node.exe" set "NODE=%~dp0runtime\node.exe"
+if not defined NODE (
+  where node >nul 2>nul
+  if not errorlevel 1 set "NODE=node"
+)
+if not defined NODE (
   echo [錯誤] 找不到 node.exe，請先安裝 Node.js 22 以上版本: https://nodejs.org/
   pause
   exit /b 1
@@ -27,7 +33,7 @@ if not exist "config.json" (
 )
 
 echo 啟動 Maidong KTV 後端...
-start "Maidong KTV Server" cmd /c "node server.js"
+start "Maidong KTV Server" cmd /c ""!NODE!" server.js"
 
 rem 等後端起來
 timeout /t 2 /nobreak >nul

@@ -12,6 +12,12 @@ Android 電視盒的替代方案：**播放器搬到 Windows**，後端（HTTP A
 
 ## 一、搬到另一台電腦（建議流程）
 
+**最省事**：直接下載 Release 裡的 `maidong-ktv-windows-v0.1.zip`，解壓到要跑的機器，
+把歌丟進 `songs\`（或改 `config.json` 指向大磁碟），雙擊 `start.bat` 即可。
+zip 內已附免安裝的 `runtime\node.exe`，**不必先裝 Node.js**。
+
+想自己從原始碼跑，才需要以下步驟：
+
 1. **安裝 Node.js LTS**（22 以上）：<https://nodejs.org/>
    - 安裝時保持預設選項即可；裝完開一個新的 cmd 視窗打 `node -v` 確認。
 2. **複製整個 `windows` 資料夾**到新電腦（例如 `D:\MaidongKTV\windows`）。
