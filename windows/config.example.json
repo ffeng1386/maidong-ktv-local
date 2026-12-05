@@ -1,0 +1,10 @@
+{
+  "port": 8765,
+  "libraryRoots": [
+    "D:\\KTV\\songs"
+  ],
+  "extraRoots": [],
+  "museDb": "",
+  "dataDir": "data",
+  "openBrowser": true
+}

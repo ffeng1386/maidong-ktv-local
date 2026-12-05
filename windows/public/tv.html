@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>麦动 KTV · 电脑播放</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #080a10; color: #f2f4f8;
+    font-family: "Microsoft YaHei", "PingFang TC", system-ui, sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; background: #000; display: flex; align-items: center; justify-content: center; }
+  video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #idle { text-align: center; opacity: .85; }
+  #idle h1 { font-size: 34px; margin: 0 0 10px; letter-spacing: 2px; }
+  #idle p { color: #93a0b4; margin: 0; }
+
+  #hud { position: fixed; left: 0; right: 0; bottom: 0; padding: 26px 40px 30px;
+    background: linear-gradient(to top, rgba(4,6,10,.95), rgba(4,6,10,.55) 55%, transparent);
+    transform: translateY(0); transition: transform .35s ease; }
+  #hud.hidden { transform: translateY(110%); }
+  #title { font-size: 30px; font-weight: 700; margin-bottom: 6px; }
+  #singer { font-size: 18px; color: #9fb0c8; }
+  #meta { position: fixed; top: 24px; right: 34px; font-size: 15px; color: #7f8ea6; text-align: right; }
+  #queueHint { position: fixed; top: 24px; left: 34px; font-size: 15px; color: #7f8ea6; }
+  #badge { display: inline-block; margin-left: 10px; padding: 3px 10px; border-radius: 999px;
+    background: rgba(120,140,255,.18); color: #b9c6ff; font-size: 13px; }
+  #toast { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%) translateY(14px);
+    background: rgba(20,24,34,.95); border: 1px solid rgba(255,255,255,.1); padding: 12px 20px;
+    border-radius: 12px; opacity: 0; transition: .25s; pointer-events: none; }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <video id="video" playsinline preload="auto"></video>
+    <div id="idle">
+      <h1>麦动 KTV</h1>
+      <p>等歌中… 用手機掃同一個網址點歌</p>
+    </div>
+  </div>
+
+  <div id="queueHint">佇列 <span id="qcount">0</span><span id="badge">电脑播放端</span></div>
+  <div id="meta"><span id="clock"></span></div>
+
+  <div id="hud" class="hidden">
+    <div id="title">—</div>
+    <div id="singer"></div>
+  </div>
+  <div id="toast"></div>
+  <div id="startOverlay"><button id="startBtn">▶ 按一下開始</button>
+    <p>瀏覽器需要一次點擊才允許播放聲音</p></div>
+
+<style>
+  #startOverlay { position: fixed; inset: 0; display: none; flex-direction: column; gap: 14px;
+    align-items: center; justify-content: center; background: rgba(4,6,10,.86); z-index: 20; }
+  #startOverlay.show { display: flex; }
+  #startOverlay button { font-size: 22px; padding: 16px 34px; border-radius: 14px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,.18); background: linear-gradient(180deg,#3a4bd8,#26308f); color: #fff; }
+  #startOverlay p { color: #8fa0b8; font-size: 14px; margin: 0; }
+</style>
+
+<script>
+const video = document.getElementById('video');
+const idle = document.getElementById('idle');
+const hud = document.getElementById('hud');
+const toastEl = document.getElementById('toast');
+let currentId = null;
+let lastPlaying = false;
+let lastPos = 0;
+let hideTimer = null;
+
+function toast(text) {
+  toastEl.textContent = text;
+  toastEl.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => toastEl.classList.remove('show'), 1600);
+}
+
+function pokeHud() {
+  hud.classList.remove('hidden');
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => hud.classList.add('hidden'), 4000);
+}
+
+async function getState() {
+  const res = await fetch('/api/v1/state', { cache: 'no-store' });
+  return res.json();
+}
+
+async function tick() {
+  try {
+    const s = await getState();
+    const cur = s.current || null;
+    document.getElementById('qcount').textContent = s.queueSize ?? 0;
+
+    if (!cur) {
+      if (currentId) { video.removeAttribute('src'); video.load(); currentId = null; }
+      idle.style.display = 'block';
+      video.style.display = 'none';
+      return;
+    }
+
+    if (cur.id !== currentId) {
+      currentId = cur.id;
+      idle.style.display = 'none';
+      video.style.display = 'block';
+      video.src = '/media/' + encodeURI(cur.id);
+      video.volume = (s.musicVolume ?? 85) / 100;
+      video.load();
+      document.getElementById('title').textContent = cur.title || '';
+      document.getElementById('singer').textContent = [cur.singer, cur.language].filter(Boolean).join(' · ');
+      pokeHud();
+    }
+
+    if (s.playing && video.paused) {
+      video.play().catch(() => { document.getElementById('startOverlay').classList.add('show'); });
+    }
+    if (!s.playing && !video.paused) { video.pause(); }
+    if (Math.abs(video.volume - (s.musicVolume ?? 85) / 100) > 0.01) {
+      video.volume = (s.musicVolume ?? 85) / 100;
+    }
+    lastPlaying = s.playing;
+  } catch (_) { /* 伺服器重啟中 */ }
+}
+
+video.addEventListener('ended', async () => {
+  try {
+    const res = await fetch('/api/v1/player/events', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'ended' }),
+    });
+    const data = await res.json();
+    if (data.current) toast('下一首：' + data.current.title);
+  } catch (_) {}
+  currentId = null;
+  tick();
+});
+
+video.addEventListener('timeupdate', () => {
+  if (Math.abs(video.currentTime - lastPos) > 5) {
+    lastPos = video.currentTime;
+    fetch('/api/v1/player/events', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'time', position: video.currentTime }),
+    }).catch(() => {});
+  }
+});
+
+document.addEventListener('mousemove', pokeHud);
+
+document.getElementById('startBtn').addEventListener('click', async () => {
+  document.getElementById('startOverlay').classList.remove('show');
+  try { await video.play(); } catch (_) {}
+});
+document.addEventListener('keydown', async (event) => {
+  if (event.code === 'Space') {
+    event.preventDefault();
+    await fetch('/api/v1/player/actions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: lastPlaying ? 'pause' : 'resume' }),
+    });
+    tick();
+  }
+  if (event.key === 'n' || event.key === 'N') {
+    await fetch('/api/v1/player/actions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'next' }),
+    });
+    currentId = null;
+    tick();
+  }
+  if (event.key === 'f' || event.key === 'F') {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  }
+});
+
+setInterval(() => {
+  document.getElementById('clock').textContent =
+    new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' });
+}, 1000);
+
+tick();
+setInterval(tick, 1000);
+</script>
+</body>
+</html>

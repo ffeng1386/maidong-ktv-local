@@ -1,0 +1,5 @@
+# 只忽略本機設定與執行期資料，其餘全部進版控
+config.json
+data/
+songs/
+*.log

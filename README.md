@@ -210,6 +210,17 @@ maidong-ktv/
 - `/sdcard/MaidongKTV/` 下的曲库 `muse.db`、`state.json`、已推送的歌曲**不会被删除**
 - 之后本 fork 的更新可直接覆盖安装，无需再次卸载
 
+## 💻 Windows 播放端（可選）
+
+除了 Android 電視盒，本 fork 另外附了一份 **Windows 播放端**（`windows/`）：
+
+- 播放器換成電腦（瀏覽器 HTML5 `<video>`，不需 mpv/VLC），**後端 API 與手機點歌頁一起搬過去**
+- 手機點歌臺操作完全不變，同一個網址、同一個介面
+- 曲庫指向本機任何磁碟（可多個根目錄、可指向 NAS 的 UNC 路徑），適合硬碟較大的機器
+- 目前**只支援本地歌曲**；雲端曲庫與線上取址尚未移植
+
+安裝與設定見 [windows/README.md](./windows/README.md)。
+
 ## 📜 许可与声明
 
 本项目**完全免费、公开源码**，仅供个人学习与技术交流。完整条款见 [LICENSE](./LICENSE)，要点：
