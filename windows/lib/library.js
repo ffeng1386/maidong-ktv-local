@@ -1,14 +1,34 @@
 'use strict';
 /**
- * 本地曲库：扫描配置的目錄，解析檔名為 歌手 / 歌名，提供搜尋。
+ * 本地曲庫：扫描配置的目錄，解析檔名為 歌手 / 歌名，提供搜尋。
  *
  * 檔名規則與 Android 版 Song.parseName() 一致：以 " - " 切分，前段為歌手、後段為歌名；
  * 沒有分隔符時整段視為歌名、歌手留空。
+ *
+ * 額外處理（Windows 版下載站常見命名）：
+ *   周柏豪 - 純粹想哭_KTV_withMV.mp4     ← 主檔（影片）
+ *   周柏豪 - 純粹想哭_純伴奏.mp3          ← 同一首的伴奏，掛到主檔上而不是獨立一首
+ *   「_KTV_withMV」「_noMV」「_aligned」「_trimmed」「_雙軌」這類後綴不會進歌名。
  */
 const fs = require('node:fs');
 const path = require('node:path');
 
 const AUDIO_EXT = new Set(['.mp4', '.mkv', '.avi', '.mp3', '.flac', '.wav', '.mov', '.m4v']);
+const VIDEO_EXT = new Set(['.mp4', '.mkv', '.avi', '.mov', '.m4v']);
+
+/** 只出現在檔名當「版本標記」、不該進歌名的詞（比對時一律轉小寫）。 */
+const NOISE_TOKENS = new Set([
+  'ktv', 'withmv', 'with', 'mv', 'nomv', 'no', 'aligned', 'trimmed', 'dual', 'original',
+  '雙軌', '双轨', 'full', 'hd', 'fhd', 'uhd', '1080p', '720p', '4k', '8k',
+  'official', 'video', 'music', 'mv版', '高清',
+]);
+
+/** 代表「這是伴奏音軌」的詞。 */
+const ACCOMPANIMENT_TOKENS = new Set([
+  '伴奏', '純伴奏', '纯伴奏', 'instrumental', 'karaoke', 'offvocal', 'off_vocal',
+]);
+/** 代表「這是原唱／人聲音軌」的詞。 */
+const VOCAL_TOKENS = new Set(['原唱', '人聲', '人声', 'vocal']);
 
 /** 繁→簡單字對照表（OpenCC TSCharacters 精簡版），用於繁簡通吃搜尋。 */
 function loadT2S(file) {
@@ -39,13 +59,75 @@ function looseIncludes(haystack, needle, t2sMap) {
   return hs.includes(ns) || h.includes(ns) || hs.includes(n);
 }
 
-function parseName(base) {
-  const name = base.replace(/\.[^.]+$/, '').replace(/_/g, ' ').trim();
-  const idx = name.indexOf(' - ');
-  if (idx > 0) {
-    return { singer: name.slice(0, idx).trim(), title: name.slice(idx + 3).trim() };
+/** 去掉字串結尾的版本標記（「... 雙軌」「... Official Music Video」），可連續剝離。 */
+function stripNoiseTail(text) {
+  let out = text;
+  for (let guard = 0; guard < 12; guard++) {
+    const match = /^(.*?)[\s\-–—_]+([^\s\-–—_]+)$/.exec(out);
+    if (!match) break;
+    if (!NOISE_TOKENS.has(match[2].toLowerCase())) break;
+    out = match[1];
   }
-  return { singer: '', title: name };
+  return out.trim();
+}
+
+/**
+ * 解析單一檔名：回傳歌名、歌手、版本標記與角色（主檔／伴奏／原唱）。
+ * @param {string} fileName 只有檔名的字串
+ */
+function analyzeName(fileName) {
+  const base = fileName.replace(/\.[^.]+$/, '');
+  // 「_」之後一律視為版本標記：周柏豪 - 純粹想哭_KTV_withMV
+  const parts = base.split('_').map((s) => s.trim()).filter(Boolean);
+  const head = parts.shift() || base;
+  const mods = parts.map((s) => s.toLowerCase());
+  const lowerHead = head.toLowerCase();
+
+  const has = (set) => mods.some((m) => set.has(m))
+    || [...set].some((token) => lowerHead.includes(token));
+
+  const accompaniment = has(ACCOMPANIMENT_TOKENS);
+  const vocal = !accompaniment && has(VOCAL_TOKENS);
+
+  let name = stripNoiseTail(head.replace(/_/g, ' '));
+  let singer = '';
+  let title = '';
+
+  const dash = name.indexOf(' - ');
+  if (dash > 0) {
+    singer = name.slice(0, dash).trim();
+    title = name.slice(dash + 3).trim();
+  } else {
+    // 沒有「歌手 - 歌名」時，退而求其次認「歌手【歌名】」這種寫法
+    const bracket = /^(.*?)\s*[【\[](.+?)[】\]]/.exec(name);
+    if (bracket && bracket[1].trim()) {
+      singer = bracket[1].trim();
+      title = bracket[2].trim();
+    } else {
+      title = name;
+    }
+  }
+
+  title = stripNoiseTail(title) || title;
+  return { singer, title, mods, accompaniment, vocal };
+}
+
+/** 相容舊介面：只取歌手／歌名。 */
+function parseName(base) {
+  const { singer, title } = analyzeName(base);
+  return { singer, title };
+}
+
+/** 同一首歌的多個檔案怎麼挑：影片優先，其次帶 MV 的版本，伴奏永遠排在最後。 */
+function fileScore(candidate) {
+  let score = 0;
+  if (VIDEO_EXT.has(candidate.ext)) score += 100;
+  if (candidate.mods.includes('withmv')) score += 10;
+  if (candidate.mods.includes('nomv')) score += 5;
+  if (candidate.mods.includes('aligned')) score -= 3;
+  if (candidate.mods.includes('trimmed')) score -= 1;
+  if (candidate.accompaniment) score -= 100;
+  return score;
 }
 
 class Library {
@@ -57,46 +139,70 @@ class Library {
 
   /** 重新掃描所有根目錄，回傳歌曲數。 */
   scan() {
-    const songs = [];
+    const grouped = new Map();          // 群組鍵 → 這首歌的所有候選檔案
     for (const root of this.roots) {
       const abs = path.resolve(root);
       if (!fs.existsSync(abs)) continue;
-      this.#walk(abs, abs, songs);
+      this.#walk(abs, abs, grouped);
     }
-    songs.sort((a, b) => a.title.localeCompare(b.title, 'zh-Hant'));
-    this.songs = songs;
-    return songs.length;
+    this.songs = this.#buildSongs(grouped);
+    return this.songs.length;
   }
 
-  #walk(dir, root, out) {
+  /** 走訪目錄，把檔案依「同目錄 + 同歌名 + 同歌手」分組。 */
+  #walk(dir, root, grouped) {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) { this.#walk(full, root, out); continue; }
+      if (entry.isDirectory()) { this.#walk(full, root, grouped); continue; }
       const ext = path.extname(entry.name).toLowerCase();
       if (!AUDIO_EXT.has(ext)) continue;
+
+      const info = analyzeName(entry.name);
       const rel = path.relative(root, full).split(path.sep).join('/');
-      const { singer, title } = parseName(entry.name);
-      // 外部伴奏：同名的 .mp3/.flac/.wav 放在影片旁邊（雙軌切換用）
-      let accompaniment = null;
-      for (const audioExt of ['.mp3', '.flac', '.wav', '.m4a']) {
-        const candidate = full.slice(0, full.length - ext.length) + audioExt;
-        if (fs.existsSync(candidate)) { accompaniment = path.relative(root, candidate).split(path.sep).join('/'); break; }
-      }
-      out.push({
-        id: 'local:' + rel,
-        title: title || entry.name,
-        singer,
-        language: this.#inferLanguage(full),
-        category: '本地',
-        remote: false,
+      const key = [dir, info.singer, info.title].join('\u0000');
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push({
+        full,
+        rel,
         ext,
-        accompaniment,
+        root,
+        ...info,
+        language: this.#inferLanguage(full),
         size: (() => { try { return fs.statSync(full).size; } catch (_) { return 0; } })(),
       });
     }
+  }
+
+  /** 每個群組挑一個主檔，伴奏音軌掛成 accompaniment。 */
+  #buildSongs(grouped) {
+    const songs = [];
+    for (const candidates of grouped.values()) {
+      const main = candidates.filter((c) => !c.accompaniment).sort((a, b) => fileScore(b) - fileScore(a))[0];
+      const accompaniment = candidates
+        .filter((c) => c.accompaniment)
+        .sort((a, b) => fileScore(b) - fileScore(a))[0];
+      const primary = main || accompaniment;
+      if (!primary) continue;
+      // 只有伴奏、沒有主檔時，這首仍可播（只是沒有原唱）
+      const attached = main ? accompaniment : null;
+
+      songs.push({
+        id: 'local:' + primary.rel,
+        title: primary.title || primary.rel,
+        singer: primary.singer,
+        language: primary.language,
+        category: '本地',
+        remote: false,
+        ext: primary.ext,
+        accompaniment: attached ? attached.rel : null,
+        size: primary.size,
+      });
+    }
+    songs.sort((a, b) => a.title.localeCompare(b.title, 'zh-Hant'));
+    return songs;
   }
 
   #inferLanguage(fullPath) {
@@ -109,7 +215,7 @@ class Library {
     return '';
   }
 
-  /** 依 id 取歌曲（含實體路徑）。 */
+  /** 依 id 取歌曲（含實體路徑與伴奏路徑）。 */
   get(id) {
     const rel = String(id || '').replace(/^local:/, '');
     for (const root of this.roots) {
@@ -138,4 +244,4 @@ class Library {
   }
 }
 
-module.exports = { Library, loadT2S, toSimplified, looseIncludes, parseName };
+module.exports = { Library, loadT2S, toSimplified, looseIncludes, parseName, analyzeName };
