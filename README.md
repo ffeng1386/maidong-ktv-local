@@ -192,6 +192,24 @@ maidong-ktv/
 | 安装报 `NO_MATCHING_ABIS` | 用的是裁剪过 ABI 的包；本项目已同时打包 v7a 与 arm64 |
 | 想改签名 / 精简 ABI | 编辑 `app/build.gradle` 的 `signingConfigs` 与 `ndk.abiFilters` 后重编 |
 
+## 🔧 本仓库的改动（ffeng1386 fork）
+
+基于官方 v1.5.10，手机点歌台与检索相关的改动：
+
+- **手机点歌台新增「本地」分页**：直接列出并搜索已推送到电视的本地歌曲（`GET /api/v1/songs?scope=local`，回传 `localCount`）
+- **搜索繁简通吃**：关键词自动繁→简后再查云端曲库（muse.db 为简体），本地档名则双向宽松比对（OpenCC 单字表，3,221 对）
+- **搜索本地优先**：`scope=all` 时本地命中排在云端结果前面，分页正确
+- **歌手搜索性能**：原本对约 60 万首歌逐首做 `EXISTS` 子查询（实测 63 秒/次），改为先在 `singers` 表取歌手 id 再用 `singer_id IN (...)` 反查（实测 < 1 秒）
+- **Google TV 主画面 banner**：原本 `android:banner` 只是一层深色渐层，主画面显示为空白黑块；改为含图示与名称的 640×360 banner
+
+### 安装注意（重要）
+
+本 fork **使用自建签名**，与官方发行版签名不同：
+
+- 已安装官方版的设备请**先卸载**（电视上卸载，或 `adb uninstall com.local.ktv`），再安装本版本
+- `/sdcard/MaidongKTV/` 下的曲库 `muse.db`、`state.json`、已推送的歌曲**不会被删除**
+- 之后本 fork 的更新可直接覆盖安装，无需再次卸载
+
 ## 📜 许可与声明
 
 本项目**完全免费、公开源码**，仅供个人学习与技术交流。完整条款见 [LICENSE](./LICENSE)，要点：
@@ -206,6 +224,7 @@ maidong-ktv/
 
 - 上游框架作者 [yangyachao-X](https://gitee.com/yangyachao-X) 提供的界面与交互基础
 - [IJKPlayer](https://github.com/bilibili/ijkplayer) 提供的播放内核
+- [OpenCC](https://github.com/BYVoid/OpenCC) 的繁简字对照表（Apache-2.0，已精简为 `assets/zh_tw2s.txt`）
 - 所有提交 Issue、反馈机型兼容问题的使用者
 
 <p align="center"><sub>如果这个项目帮你在客厅唱上了歌，欢迎点个 ⭐ Star</sub></p>
