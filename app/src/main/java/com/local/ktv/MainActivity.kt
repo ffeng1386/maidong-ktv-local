@@ -4208,10 +4208,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 merged
             }
-            library.muse.isAvailable() && keyword.isNotBlank() -> {
-                if (type == "singer") library.muse.searchSongsBySingerKeyword(keyword, offset, pageSize + 1)
-                else library.muse.searchSongs(keyword, offset, pageSize + 1)
-            }.toMutableList()
+            library.muse.isAvailable() && keyword.isNotBlank() ->
+                if (type == "singer") library.muse.searchSongsBySingerKeyword(keyword, offset, pageSize + 1).toMutableList()
+                else library.muse.searchSongs(keyword, offset, pageSize + 1).toMutableList()
             else -> library.allSongs().asSequence().filter { song ->
                 isVisibleSong(song) && keyword.isNotBlank() && if (type == "singer") {
                     song.singer.orEmpty().contains(keyword, true)
