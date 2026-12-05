@@ -479,6 +479,7 @@ class MainActivity : AppCompatActivity() {
         }
         store.load()
         loadStateFromStore()
+        warmCloudSearchIndexOnce()
         stateDatabase = KtvStateDatabase(applicationContext)
         if (clearDownloadsOnBoot) clearDownloadedFilesOnBoot()
         val restoredState = runCatching {
@@ -762,6 +763,33 @@ class MainActivity : AppCompatActivity() {
         if (text == lastDatabaseProgressText) return
         lastDatabaseProgressText = text
         main.post { showDatabaseLoading(true, text, percent) }
+    }
+
+    /** 雲端曲庫暖機是否已啟動。 */
+    private val cloudWarmupStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * 背景暖機雲端曲庫。
+     *
+     * 首次查詢要打開 1 GB 的 muse.db 並掃索引, 冷啟動實測可達 50 秒以上。
+     * 這裡在介面載入後、以最低優先級線程預跑一次歌名與歌手查詢,
+     * 讓使用者第一次真正搜尋時直接命中已載入的資料頁。
+     */
+    private fun warmCloudSearchIndexOnce() {
+        if (!cloudWarmupStarted.compareAndSet(false, true)) return
+        main.postDelayed({
+            Thread({
+                runCatching {
+                    if (!library.muse.isAvailable()) return@runCatching
+                    library.muse.searchSongs("\u7231", 0, 1)
+                    library.muse.searchSongsBySingerKeyword("\u5468\u6770\u4f26", 0, 1)
+                    Log.i(TAG, "雲端曲庫暖機完成")
+                }.onFailure { Log.w(TAG, "雲端曲庫暖機失敗", it) }
+            }, "muse-warmup").apply {
+                priority = Thread.MIN_PRIORITY
+                isDaemon = true
+            }.start()
+        }, 8_000L)
     }
 
     private fun warmRemoteBrowseCache(count: Int) {
