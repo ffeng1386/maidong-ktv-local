@@ -339,6 +339,7 @@ async function handleApi(req, res, url) {
       vocalMode: state.vocalMode,
       equalizer: state.equalizer,
       mode: engineKind,
+      restartToken: state.restartToken || 0,
       server: 'windows',
     });
   }
@@ -407,6 +408,14 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/v1/player/actions' && req.method === 'POST') {
     const { action } = await readBody(req);
     if (engine) {
+      if (action === 'replay') {
+        state.restartToken = (state.restartToken || 0) + 1;
+        state.position = 0; state.playing = true;
+        await engine.seek(0).catch(() => {});
+        await engine.resume().catch(() => {});
+        saveState();
+        return json(res, { ok: true, playing: true });
+      }
       if (action === 'pause') { await engine.pause(); state.playing = false; }
       else if (action === 'resume' || action === 'play') { await engine.resume(); state.playing = true; }
       else if (action === 'next') { await advanceQueue(); return json(res, { ok: true, playing: state.playing }); }
@@ -415,7 +424,11 @@ async function handleApi(req, res, url) {
       saveState();
       return json(res, { ok: true, playing: state.playing });
     }
-    if (action === 'pause') state.playing = false;
+    if (action === 'replay') {
+      state.restartToken = (state.restartToken || 0) + 1;
+      state.position = 0; state.playing = true;
+    }
+    else if (action === 'pause') state.playing = false;
     else if (action === 'resume' || action === 'play') state.playing = true;
     else if (action === 'next') {
       state.queue.shift();

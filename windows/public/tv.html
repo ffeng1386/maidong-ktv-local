@@ -67,6 +67,7 @@ const hud = document.getElementById('hud');
 const toastEl = document.getElementById('toast');
 let currentId = null;
 let lastPlaying = false;
+let lastRestart = null;
 let lastPos = 0;
 let hideTimer = null;
 
@@ -92,6 +93,15 @@ async function tick() {
   try {
     const s = await getState();
     const cur = s.current || null;
+    // 重唱：伺服器把 restartToken +1，這裡把影片拉回 0
+    if (s.restartToken !== undefined && s.restartToken !== lastRestart) {
+      if (lastRestart !== null) {
+        try { video.currentTime = 0; } catch (_) {}
+        video.play().catch(() => {});
+      }
+      lastRestart = s.restartToken;
+    }
+
     const nativeMode = s.mode && s.mode !== 'browser';
     document.getElementById('qcount').textContent = s.queueSize ?? 0;
 
