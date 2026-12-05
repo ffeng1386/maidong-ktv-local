@@ -4171,6 +4171,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun remoteSearchJson(query: Map<String, String>): JSONObject {
         val keyword = query["q"].orEmpty().trim()
+        // 繁簡通吃: 雲端曲庫是簡體, 本地檔名多為繁體, 兩邊都要能命中。
+        val simpKeyword = if (keyword.isBlank()) keyword else ZhConvert.toSimplified(this, keyword)
+        val cloudKeyword = if (simpKeyword.isNotBlank()) simpKeyword else keyword
         val type = query["type"].orEmpty().lowercase(Locale.ROOT).let { if (it == "song") "song" else "singer" }
         val page = (query["page"]?.toIntOrNull() ?: 1).coerceAtLeast(1)
         val pageSize = (query["pageSize"]?.toIntOrNull() ?: 20).coerceIn(1, 50)
@@ -4186,9 +4189,9 @@ class MainActivity : AppCompatActivity() {
         val localMatches = if (scope == "local" || scope == "all") {
             library.allSongs().asSequence().filter { song ->
                 !song.remote && isVisibleSong(song) && (keyword.isBlank() || if (type == "singer") {
-                    song.singer.orEmpty().contains(keyword, true)
+                    ZhConvert.containsLoose(this, song.singer, keyword, simpKeyword)
                 } else {
-                    (song.title + " " + song.pinyin).contains(keyword, true)
+                    ZhConvert.containsLoose(this, song.title + " " + song.pinyin, keyword, simpKeyword)
                 })
             }.toList()
         } else emptyList()
@@ -4201,21 +4204,21 @@ class MainActivity : AppCompatActivity() {
                 if (remaining > 0) {
                     val cloudOffset = (offset - localMatches.size).coerceAtLeast(0)
                     val cloud = if (library.muse.isAvailable() && keyword.isNotBlank()) {
-                        if (type == "singer") library.muse.searchSongsBySingerKeyword(keyword, cloudOffset, remaining)
-                        else library.muse.searchSongs(keyword, cloudOffset, remaining)
+                        if (type == "singer") library.muse.searchSongsBySingerKeyword(cloudKeyword, cloudOffset, remaining)
+                        else library.muse.searchSongs(cloudKeyword, cloudOffset, remaining)
                     } else emptyList()
                     merged.addAll(cloud)
                 }
                 merged
             }
             library.muse.isAvailable() && keyword.isNotBlank() ->
-                if (type == "singer") library.muse.searchSongsBySingerKeyword(keyword, offset, pageSize + 1).toMutableList()
-                else library.muse.searchSongs(keyword, offset, pageSize + 1).toMutableList()
+                if (type == "singer") library.muse.searchSongsBySingerKeyword(cloudKeyword, offset, pageSize + 1).toMutableList()
+                else library.muse.searchSongs(cloudKeyword, offset, pageSize + 1).toMutableList()
             else -> library.allSongs().asSequence().filter { song ->
                 isVisibleSong(song) && keyword.isNotBlank() && if (type == "singer") {
-                    song.singer.orEmpty().contains(keyword, true)
+                    ZhConvert.containsLoose(this, song.singer, keyword, simpKeyword)
                 } else {
-                    (song.title + " " + song.pinyin).contains(keyword, true)
+                    ZhConvert.containsLoose(this, song.title + " " + song.pinyin, keyword, simpKeyword)
                 }
             }.drop(offset).take(pageSize + 1).toMutableList()
         }
