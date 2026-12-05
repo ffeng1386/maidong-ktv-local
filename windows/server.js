@@ -11,7 +11,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
-const { Library, loadT2S } = require('./lib/library');
+const { Library, loadT2S, isInside } = require('./lib/library');
 const { VlcPlayer } = require('./lib/player-vlc');
 const { MpvPlayer } = require('./lib/player-mpv');
 
@@ -505,7 +505,7 @@ const server = http.createServer(async (req, res) => {
 
     const safe = path.normalize(url.pathname).replace(/^([/\\])+/, '');
     const file = path.join(PUBLIC_DIR, safe);
-    if (file.startsWith(PUBLIC_DIR)) return serveStatic(res, file);
+    if (isInside(PUBLIC_DIR, file)) return serveStatic(res, file);
     res.writeHead(403); res.end('Forbidden');
   } catch (error) {
     console.error('[error]', error);

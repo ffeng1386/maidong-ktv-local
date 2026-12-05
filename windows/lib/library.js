@@ -30,6 +30,54 @@ const ACCOMPANIMENT_TOKENS = new Set([
 /** 代表「這是原唱／人聲音軌」的詞。 */
 const VOCAL_TOKENS = new Set(['原唱', '人聲', '人声', 'vocal']);
 
+/**
+ * 路徑上是否有任何一段是符號連結／junction（＝可能被導到根目錄之外）。
+ * Windows 的 junction 用 realpath 不一定解得開（實測 Node 會原樣傳回），
+ * 因此改為逐段 lstat，看到 reparse point 就當作不安全。
+ */
+function hasLinkOnPath(rootAbs, targetAbs) {
+  const rel = path.relative(rootAbs, targetAbs);
+  if (!rel) return false;
+  const parts = rel.split(path.sep).filter(Boolean);
+  let current = rootAbs;
+  for (const part of parts) {
+    current = path.join(current, part);
+    let stat;
+    try { stat = fs.lstatSync(current); } catch (_) { return false; }
+    if (stat.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+/**
+ * 取真實路徑。**必須用 .native 版本**：JS 版遇到 Windows junction 不會解開
+ * （readlink 對 junction 回 EINVAL），實測會原樣傳回路徑，等於沒檢查。
+ */
+function realPathOf(target) {
+  try { return fs.realpathSync.native(target); } catch (_) { return null; }
+}
+
+/**
+ * 判斷 target 是否真的在 root 之內 —— 用來擋路徑穿越。
+ * 1) 字面路徑先排除 ../、絕對路徑、跨磁碟；
+ * 2) 再用真實路徑比對，擋掉 symlink／junction 指到根目錄外面的情況；
+ * 3) 真實路徑取不到時，退而逐段 lstat 找符號連結。
+ */
+function isInside(root, target) {
+  const rootAbs = path.resolve(root);
+  const targetAbs = path.resolve(target);
+  const rel = path.relative(rootAbs, targetAbs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+
+  const realRoot = realPathOf(rootAbs);
+  const realTarget = realPathOf(targetAbs);
+  if (realRoot && realTarget) {
+    const realRel = path.relative(realRoot, realTarget);
+    return !!realRel && !realRel.startsWith('..') && !path.isAbsolute(realRel);
+  }
+  return !hasLinkOnPath(rootAbs, targetAbs);
+}
+
 /** 繁→簡單字對照表（OpenCC TSCharacters 精簡版），用於繁簡通吃搜尋。 */
 function loadT2S(file) {
   const map = new Map();
@@ -218,13 +266,18 @@ class Library {
   /** 依 id 取歌曲（含實體路徑與伴奏路徑）。 */
   get(id) {
     const rel = String(id || '').replace(/^local:/, '');
+    if (!rel) return null;
     for (const root of this.roots) {
       const abs = path.resolve(root, rel);
+      if (!isInside(root, abs)) continue;      // 擋掉 ../ 或絕對路徑跳出曲庫根目錄
       if (fs.existsSync(abs)) {
         const song = this.songs.find((s) => s.id === 'local:' + rel);
         const base = song || { id: 'local:' + rel, title: path.basename(rel), singer: '' };
         const accompaniment = base.accompaniment ? path.resolve(root, base.accompaniment) : null;
-        return { ...base, path: abs, accompanimentPath: accompaniment && fs.existsSync(accompaniment) ? accompaniment : null };
+        const accompanimentPath = accompaniment && fs.existsSync(accompaniment) && isInside(root, accompaniment)
+          ? accompaniment
+          : null;
+        return { ...base, path: abs, accompanimentPath };
       }
     }
     return null;
@@ -244,4 +297,4 @@ class Library {
   }
 }
 
-module.exports = { Library, loadT2S, toSimplified, looseIncludes, parseName, analyzeName };
+module.exports = { Library, loadT2S, toSimplified, looseIncludes, parseName, analyzeName, isInside };
