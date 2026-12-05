@@ -26,14 +26,20 @@ jobs:
         run: |
           printf 'android.useAndroidX=true\nandroid.enableJetifier=false\nandroid.nonTransitiveRClass=false\norg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\n' >> gradle.properties
 
-      - name: Build debug APK
+      - name: Decode release keystore
+        run: |
+          # build.gradle 用 file("../../ktv_keystore.jks")(相對 app/), 即 workspace 上一層
+          echo "${{ secrets.KTV_KEYSTORE_B64 }}" | base64 -d > "$GITHUB_WORKSPACE/../ktv_keystore.jks"
+          ls -l "$GITHUB_WORKSPACE/../ktv_keystore.jks"
+
+      - name: Build release APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: maidong-ktv-local
-          path: app/build/outputs/apk/debug/*.apk
+          name: maidong-ktv-local-release
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
