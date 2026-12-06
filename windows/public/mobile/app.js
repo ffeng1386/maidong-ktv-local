@@ -73,6 +73,7 @@ function openPage(name) {
   $(`nav button[data-page="${name}"]`)?.classList.add("active");
   $("#" + name)?.classList.add("active");
   if (name === "queue") loadQueue();
+  if (name === "search") updateCloudVisibility();
   if (name === "local" && !uiState.localLoaded) { uiState.localLoaded = true; loadLocal(true); }
   if (name === "search" && !$("#hotList").children.length) loadHot(1);
 }
@@ -231,6 +232,7 @@ async function search(reset = true) {
     if (!nextQuery) {
       toast(`请输入${uiState.searchMode === "singer" ? "歌手" : "歌曲"}名称`);
       $("#query").focus();
+    updateCloudVisibility();
       return;
     }
     // 同一关键词+同一搜索方式且结果已渲染 → 不重复请求设备(设备端也要查 1GB 曲库)。
@@ -337,6 +339,104 @@ async function loadQueue() {
     $("#queueList").innerHTML = queue.map((song, index) => songRow(song, true, index === 0, index)).join("") || '<div class="empty">还没有点歌<br><small>去曲库选一首喜欢的歌吧</small></div>';
   } catch (error) { toast(error.message); }
 }
+// ─── 云端曲库浏览：分类 → 歌手 → 歌曲 ───
+// 音乐库（data\muse.db）由 cloud 模块提供，伺服器没这个档案时整块会显示不可用。
+const cloudState = {
+  catsLoaded: false, view: "cats", area: "", type: "", label: "",
+  singerId: "", singerName: "", page: 1, total: 0,
+};
+
+function updateCloudVisibility() {
+  const block = $("#cloudBlock");
+  if (!block) return;
+  const show = uiState.searchMode === "singer";
+  block.classList.toggle("hidden", !show);
+  if (show) loadCloudCategories();
+}
+
+async function loadCloudCategories() {
+  if (cloudState.catsLoaded) return;
+  const box = $("#cloudCats");
+  if (!box) return;
+  try {
+    const data = await api("/api/v1/cloud/categories");
+    if (!data.ok) throw new Error(data.error || "unavailable");
+    cloudState.catsLoaded = true;
+    $("#cloudSummary").textContent = `${data.categories.length} 个分类`;
+    box.innerHTML = data.categories.map((c) =>
+      `<button type="button" class="cloud-cat" data-area="${escapeHtml(c.area)}" data-type="${escapeHtml(c.type)}" data-label="${escapeHtml(c.label)}">${escapeHtml(c.label)}<i>${c.count}</i></button>`,
+    ).join("");
+  } catch (_) {
+    box.innerHTML = '<p class="cloud-empty">云端曲库不可用（需要 data/muse.db）</p>';
+  }
+}
+
+function renderCloudPager() {
+  const pages = Math.max(1, Math.ceil(cloudState.total / 30));
+  $("#cloudPage").textContent = `第 ${cloudState.page} / ${pages} 页`;
+  $("#cloudPrev").disabled = cloudState.page <= 1;
+  $("#cloudNext").disabled = cloudState.page >= pages;
+}
+
+async function loadCloudSingers(area, type, label, page = 1) {
+  try {
+    const data = await api(`/api/v1/cloud/singers?area=${encodeURIComponent(area)}&type=${encodeURIComponent(type)}&page=${page}`);
+    if (!data.ok) throw new Error(data.error || "unavailable");
+    cloudState.view = "singers";
+    cloudState.area = area; cloudState.type = type; cloudState.label = label;
+    cloudState.page = data.page; cloudState.total = data.total;
+    $("#cloudPanel").classList.remove("hidden");
+    $("#cloudPanelTitle").textContent = `${label} · 歌手`;
+    $("#cloudPanelSummary").textContent = `${data.total} 位`;
+    renderCloudPager();
+    $("#cloudList").innerHTML = data.singers.map((s) =>
+      `<div class="song cloud-singer" data-singer-id="${escapeHtml(s.id)}" data-singer-name="${escapeHtml(s.name)}">
+        <div class="song-index">♪</div>
+        <div class="info"><b>${escapeHtml(s.name)}</b><p>${escapeHtml([s.area, s.type].filter(Boolean).join(" · "))}</p></div>
+        <button class="order">看歌曲</button>
+      </div>`).join("") || '<p class="cloud-empty">没有歌手</p>';
+  } catch (error) { toast(error.message); }
+}
+
+function cloudTurnPage(delta) {
+  const page = cloudState.page + delta;
+  if (page < 1) return;
+  if (cloudState.view === "singers") loadCloudSingers(cloudState.area, cloudState.type, cloudState.label, page);
+  else if (cloudState.view === "songs") loadCloudSongs(cloudState.singerId, cloudState.singerName, page);
+}
+
+$("#cloudCats")?.addEventListener("click", (event) => {
+  const button = event.target.closest(".cloud-cat");
+  if (!button) return;
+  loadCloudSingers(button.dataset.area || "", button.dataset.type || "", button.dataset.label || "", 1);
+});
+$("#cloudList")?.addEventListener("click", (event) => {
+  const row = event.target.closest(".cloud-singer");
+  if (!row) return;
+  loadCloudSongs(row.dataset.singerId, row.dataset.singerName, 1);
+});
+$("#cloudPrev")?.addEventListener("click", () => cloudTurnPage(-1));
+$("#cloudNext")?.addEventListener("click", () => cloudTurnPage(1));
+async function loadCloudSongs(singerId, name, page = 1) {
+  try {
+    const data = await api(`/api/v1/cloud/singers/${encodeURIComponent(singerId)}/songs?page=${page}`);
+    if (!data.ok) throw new Error(data.error || "unavailable");
+    cloudState.view = "songs";
+    cloudState.singerId = singerId; cloudState.singerName = name;
+    cloudState.page = data.page; cloudState.total = data.total;
+    $("#cloudPanel").classList.remove("hidden");
+    $("#cloudPanelTitle").textContent = `${name} · 云端歌曲`;
+    $("#cloudPanelSummary").textContent = `${data.total} 首`;
+    renderCloudPager();
+    $("#cloudList").innerHTML = data.songs.map((s) =>
+      `<div class="song cloud-song-row">
+        <div class="song-index">♪</div>
+        <div class="info"><b>${escapeHtml(s.name)}</b><p>${escapeHtml(s.singer_names || name)}${s.lang ? " · " + escapeHtml(s.lang) : ""}</p></div>
+        <span class="cloud-tag">${escapeHtml(s.tid || "")}</span>
+      </div>`).join("") || '<p class="cloud-empty">这位歌手在云端没有歌曲</p>';
+  } catch (error) { toast(error.message); }
+}
+
 
 document.addEventListener("click", async (event) => {
   const button = event.target.closest("button");
@@ -353,6 +453,7 @@ document.addEventListener("click", async (event) => {
     $("#searchResultBlock").classList.add("hidden");
     $("#more").classList.add("hidden");
     $("#query").focus();
+    updateCloudVisibility();
   }
   const row = button.closest(".song");
   if (row && button.classList.contains("order")) {
@@ -409,4 +510,6 @@ window.setInterval(() => {
 refresh();
 loadHot(1);
 loadPlayerInfo();
+
+
 

@@ -201,6 +201,48 @@ class CloudLibrary {
     ).all(limit, offset);
   }
 
+  // ── 歌手分類（港台男／港台女／大陸男…）────────────────────────────────
+  /** 所有分類（area × type）與歌手數，依歌手數排序。 */
+  categories() {
+    return this.open().prepare(
+      `SELECT area, type, COUNT(*) AS n FROM singers
+       WHERE deleted_at IS NULL AND name_trim <> ''
+       GROUP BY area, type ORDER BY n DESC`,
+    ).all();
+  }
+
+  /** 某個分類下的歌手，熱門優先。 */
+  singersInCategory({ area = '', type = '', offset = 0, limit = 30 } = {}) {
+    const { where, args } = categoryFilter(area, type);
+    return this.open().prepare(
+      `SELECT id, name, type, area, hot_score FROM singers
+       WHERE deleted_at IS NULL AND name_trim <> '' ${where}
+       ORDER BY hot_score DESC, name ASC LIMIT ? OFFSET ?`,
+    ).all(...args, limit, offset);
+  }
+
+  countSingersInCategory({ area = '', type = '' } = {}) {
+    const { where, args } = categoryFilter(area, type);
+    return this.open().prepare(
+      `SELECT COUNT(*) AS c FROM singers
+       WHERE deleted_at IS NULL AND name_trim <> '' ${where}`,
+    ).get(...args).c;
+  }
+
+  /** 某位歌手的歌（雲端曲庫）。 */
+  songsBySinger(singerId, { offset = 0, limit = 30 } = {}) {
+    return this.open().prepare(
+      `${SONG_SELECT} INNER JOIN song_singer_relations ssr ON s.id=ssr.song_id ` +
+      `WHERE ssr.singer_id=? AND s.deleted_at IS NULL ${RECOMMEND_ORDER} LIMIT ? OFFSET ?`,
+    ).all(singerId, limit, offset);
+  }
+
+  countSongsBySinger(singerId) {
+    return this.open().prepare(
+      'SELECT COUNT(*) AS c FROM song_singer_relations WHERE singer_id=? AND deleted_at IS NULL',
+    ).get(singerId).c;
+  }
+
   getSongById(id) {
     return this.open().prepare(`${SONG_SELECT} WHERE s.id=? AND s.deleted_at IS NULL`).get(id) || null;
   }
@@ -381,6 +423,15 @@ class CloudLibrary {
 }
 
 // ── 模組層工具 ────────────────────────────────────────────
+/** 分類過濾條件：area / type 可各自留空（空 = 不限）。 */
+function categoryFilter(area, type) {
+  const clauses = [];
+  const args = [];
+  if (area) { clauses.push('area=?'); args.push(area); }
+  if (type) { clauses.push('type=?'); args.push(type); }
+  return { where: clauses.length ? `AND ${clauses.join(' AND ')}` : '', args };
+}
+
 const SONG_SELECT =
   'SELECT s.id, s.tid, s.name, s.name_cap, s.name_full, s.lang, s.filename, s.hot_score, ' +
   's.rec_score, s.original, s.accomp, s.lyrics, s.o_mode_channels_str, ' +

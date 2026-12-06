@@ -65,7 +65,19 @@
           <button type="button" data-search-mode="song" class="active">歌曲</button>
           <button type="button" data-search-mode="singer">歌手</button>
         </div>
-        <form id="searchForm" class="search-box"><span class="search-icon"></span><input id="query" autocomplete="off" placeholder="输入歌曲名或拼音"><button type="submit">搜索</button></form>
+        <div id="cloudBlock" class="cloud-block hidden">
+          <div class="block-title"><h3>云端曲库分类</h3><span id="cloudSummary"></span></div>
+          <div id="cloudCats" class="cloud-cats"></div>
+          <div id="cloudPanel" class="cloud-panel hidden">
+            <div class="block-title"><h3 id="cloudPanelTitle"></h3><span id="cloudPanelSummary"></span></div>
+            <div id="cloudList" class="list"></div>
+            <div class="rank-pager">
+              <button id="cloudPrev" type="button">上一页</button>
+              <b id="cloudPage">第 1 页</b>
+              <button id="cloudNext" type="button">下一页</button>
+            </div>
+          </div>
+        </div>        <form id="searchForm" class="search-box"><span class="search-icon"></span><input id="query" autocomplete="off" placeholder="输入歌曲名或拼音"><button type="submit">搜索</button></form>
         <div id="searchResultBlock" class="search-result-block hidden">
           <div class="block-title"><h3 id="resultTitle">歌手搜索结果</h3><span id="resultSummary"></span></div>
           <div id="results" class="list"></div><button id="more" class="more hidden">加载更多歌曲</button>
@@ -97,3 +109,4 @@
   <script src="/mobile/app.js"></script>
 </body>
 </html>
+

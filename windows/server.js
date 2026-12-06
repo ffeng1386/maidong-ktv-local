@@ -16,6 +16,7 @@ const { URL } = require('node:url');
 const { Library, loadT2S, isInside } = require('./lib/library');
 const { VlcPlayer } = require('./lib/player-vlc');
 const { MpvPlayer } = require('./lib/player-mpv');
+const { CloudLibrary } = require('./lib/cloud');
 
 const ROOT = __dirname;
 const CONFIG_FILE = path.join(ROOT, 'config.json');
@@ -120,6 +121,10 @@ function phoneAddress() {
 // ── 曲庫 ────────────────────────────────────────────────────────────────
 const t2s = loadT2S(path.join(ROOT, 'lib', 'zh_tw2s.txt'));
 const library = new Library(CONFIG.libraryRoots.concat(CONFIG.extraRoots || []), t2s);
+
+// 雲端曲庫（data\muse.db）：沒有這個檔案就整個功能隱藏，不影響本機播放。
+const cloud = new CloudLibrary({ dbPath: path.join(DATA_DIR, 'muse.db'), cacheDir: path.join(DATA_DIR, 'cloud-song') });
+if (cloud.available) console.log('[cloud] muse.db found, cloud library enabled');
 const scanned = library.scan();
 console.log(`[library] ${scanned} songs, roots: ${library.roots.join(' | ')}`);
 if (scanned === 0) console.log('[library] no songs found — check libraryRoots in config.json');
@@ -694,6 +699,67 @@ async function handleApi(req, res, url) {
     });
   }
 
+  // ── 雲端曲庫：分類 → 歌手 → 歌曲（唯讀瀏覽）──────────────────────────
+  if (pathname === '/api/v1/cloud/status' && req.method === 'GET') {
+    if (!cloud.available) return json(res, { ok: true, available: false });
+    try {
+      return json(res, { ok: true, available: true, version: cloud.version() });
+    } catch (error) {
+      return json(res, { ok: false, available: true, error: error.message }, 500);
+    }
+  }
+
+  if (pathname === '/api/v1/cloud/categories' && req.method === 'GET') {
+    if (!cloud.available) return json(res, { ok: false, error: 'cloud library not available' }, 404);
+    try {
+      const rows = cloud.categories();
+      const categories = rows
+        .filter((row) => row.area || row.type)
+        .map((row) => ({
+          area: row.area || '',
+          type: row.type || '',
+          label: `${row.area || ''}${row.type || ''}`,
+          count: row.n,
+        }));
+      return json(res, { ok: true, categories });
+    } catch (error) {
+      console.error('[cloud] categories failed:', error.message);
+      return json(res, { ok: false, error: error.message }, 500);
+    }
+  }
+
+  if (pathname === '/api/v1/cloud/singers' && req.method === 'GET') {
+    if (!cloud.available) return json(res, { ok: false, error: 'cloud library not available' }, 404);
+    try {
+      const area = url.searchParams.get('area') || '';
+      const type = url.searchParams.get('type') || '';
+      const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
+      const pageSize = Math.min(60, Math.max(1, Number(url.searchParams.get('pageSize')) || 30));
+      const total = cloud.countSingersInCategory({ area, type });
+      const singers = cloud.singersInCategory({ area, type, offset: (page - 1) * pageSize, limit: pageSize });
+      return json(res, { ok: true, page, pageSize, total, singers });
+    } catch (error) {
+      console.error('[cloud] singers failed:', error.message);
+      return json(res, { ok: false, error: error.message }, 500);
+    }
+  }
+
+  const singerSongsMatch = pathname.match(/^\/api\/v1\/cloud\/singers\/([^/]+)\/songs$/);
+  if (singerSongsMatch && req.method === 'GET') {
+    if (!cloud.available) return json(res, { ok: false, error: 'cloud library not available' }, 404);
+    try {
+      const singerId = decodeURIComponent(singerSongsMatch[1]);
+      const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
+      const pageSize = Math.min(60, Math.max(1, Number(url.searchParams.get('pageSize')) || 30));
+      const total = cloud.countSongsBySinger(singerId);
+      const songs = cloud.songsBySinger(singerId, { offset: (page - 1) * pageSize, limit: pageSize });
+      return json(res, { ok: true, page, pageSize, total, songs });
+    } catch (error) {
+      console.error('[cloud] singer songs failed:', error.message);
+      return json(res, { ok: false, error: error.message }, 500);
+    }
+  }
+
   if (pathname === '/api/v1/songs' && req.method === 'GET') {
     const keyword = q.get('q') || '';
     const page = Math.max(parseInt(q.get('page') || '1', 10), 1);
@@ -969,6 +1035,8 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
+
 
 
 
