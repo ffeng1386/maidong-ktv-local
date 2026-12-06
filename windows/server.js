@@ -124,6 +124,35 @@ const scanned = library.scan();
 console.log(`[library] ${scanned} songs, roots: ${library.roots.join(' | ')}`);
 if (scanned === 0) console.log('[library] no songs found — check libraryRoots in config.json');
 
+/**
+ * 監看曲庫資料夾：新增／刪除檔案後自動重掃，不用重開或手動打 rescan。
+ * fs.watch 的 recursive 在 Windows / macOS 支援；失敗（例如網路磁碟）就跳過，
+ * 仍然可以用狀態列上的 ⟳ 或 POST /api/v1/library/rescan 手動重掃。
+ */
+function watchLibrary() {
+  let timer = null;
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      try {
+        const count = library.scan();
+        console.log(`[library] rescan: ${count} songs`);
+      } catch (error) {
+        console.error('[library] rescan failed:', error.message);
+      }
+    }, 2000);   // 複製一整批檔案時只掃一次
+  };
+  for (const root of library.roots) {
+    try {
+      fs.watch(root, { recursive: true }, schedule);
+      console.log(`[library] watching ${root}`);
+    } catch (error) {
+      console.error(`[library] cannot watch ${root}:`, error.message);
+    }
+  }
+}
+watchLibrary();
+
 // ── 播放引擎：mpv（首選）→ VLC（備援）→ 瀏覽器 ─────────────────────────
 const PLAYER_MODE = String(CONFIG.player || 'auto').toLowerCase();   // auto | mpv | vlc | browser
 const MPV_EXE = (() => {

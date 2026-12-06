@@ -51,6 +51,7 @@
   <div id="queue">佇列 0</div>
   <span class="sep"></span>
   <div id="phone">手機點歌 —</div>
+  <button id="rescan" title="重新掃描曲庫">⟳</button>
   <button id="exit" class="danger" title="關閉播放端">⏻ EXIT</button>
 
 <script>
@@ -148,6 +149,20 @@ async function loadServerInfo() {
 }
 loadServerInfo();
 setInterval(loadServerInfo, 30000);
+
+// 手動重掃曲庫（新增檔案後不想等 watcher 就用這個）
+const rescanBtn = document.getElementById('rescan');
+rescanBtn.addEventListener('click', async () => {
+  rescanBtn.disabled = true;
+  rescanBtn.textContent = '…';
+  try {
+    const data = await call('/api/v1/library/rescan', 'POST');
+    rescanBtn.textContent = data && data.count !== undefined ? String(data.count) : '✓';
+  } catch (_) {
+    rescanBtn.textContent = '✗';
+  }
+  setTimeout(() => { rescanBtn.textContent = '⟳'; rescanBtn.disabled = false; }, 2500);
+});
 
 // 關機：第一次點只「上膛」3 秒，第二次才真的關（避免在客廳誤觸）
 let exitArmed = false;

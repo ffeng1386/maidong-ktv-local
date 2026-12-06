@@ -198,8 +198,13 @@ HTTP 介面（`127.0.0.1:8099`）。兩者都包成同一個介面，上層邏�
 > ⚠️ 掃描是同步的：NAS 離線時 Windows 解析 UNC 會卡約 20 秒才失敗，
 > 這段時間服務還沒開始監聽。放 NAS 的話請確定機器常開。
 
-新增／刪除檔案後：重開 `start.bat`，或
-`curl -X POST http://localhost:8765/api/v1/library/rescan`。
+新增／刪除檔案後**不用重開**：
+
+- 程式會自動監看每個根目錄（`fs.watch`，2 秒去抖），一有變動就重掃
+- 也可以按狀態列上的 **⟳** 手動重掃（按鈕會顯示掃到幾首），或
+  `curl -X POST http://localhost:8765/api/v1/library/rescan`
+- 網路磁碟（UNC）若不支援監看，console 會印 `[library] cannot watch ...`，手動重掃仍可用
+
 
 ---
 
