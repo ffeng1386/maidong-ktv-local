@@ -339,19 +339,23 @@ async function loadQueue() {
     $("#queueList").innerHTML = queue.map((song, index) => songRow(song, true, index === 0, index)).join("") || '<div class="empty">还没有点歌<br><small>去曲库选一首喜欢的歌吧</small></div>';
   } catch (error) { toast(error.message); }
 }
-// ─── 云端曲库浏览：分类 → 歌手 → 歌曲 ───
+
+// ─── 云端曲库浏览：分类 → 歌手 → 歌曲 ───
 // 音乐库（data\muse.db）由 cloud 模块提供，伺服器没这个档案时整块会显示不可用。
 const cloudState = {
-  catsLoaded: false, view: "cats", area: "", type: "", label: "",
+  catsLoaded: false, view: "cats", sort: "hot", area: "", type: "", label: "",
   singerId: "", singerName: "", page: 1, total: 0,
 };
 
 function updateCloudVisibility() {
   const block = $("#cloudBlock");
   if (!block) return;
-  const show = uiState.searchMode === "singer";
-  block.classList.toggle("hidden", !show);
-  if (show) loadCloudCategories();
+  const singerMode = uiState.searchMode === "singer";
+  block.classList.toggle("hidden", !singerMode);
+  // 歌手模式只顯示分類＋歌手清單，熱歌排行收起來（歌曲模式才顯示）
+  const hot = $("#hot");
+  if (hot) hot.classList.toggle("hidden", singerMode);
+  if (singerMode) loadCloudCategories();
 }
 
 async function loadCloudCategories() {
@@ -378,21 +382,28 @@ function renderCloudPager() {
   $("#cloudNext").disabled = cloudState.page >= pages;
 }
 
-async function loadCloudSingers(area, type, label, page = 1) {
+async function loadCloudSingers(area, type, label, page = 1, keyword = cloudState.keyword || "") {
   try {
-    const data = await api(`/api/v1/cloud/singers?area=${encodeURIComponent(area)}&type=${encodeURIComponent(type)}&page=${page}`);
+    const data = await api(`/api/v1/cloud/singers?area=${encodeURIComponent(area)}&type=${encodeURIComponent(type)}&sort=${cloudState.sort}&page=${page}&q=${encodeURIComponent(keyword || "")}`);
     if (!data.ok) throw new Error(data.error || "unavailable");
+    if (data.sort !== cloudState.sort) {
+      // 統計檔還沒好時後端會退回熱度
+      cloudState.sort = data.sort;
+      $$("#cloudSort button").forEach((item) => item.classList.toggle("active", item.dataset.sort === data.sort));
+      if (!data.countsReady) toast("歌曲数统计中，暂用热度排序");
+    }
     cloudState.view = "singers";
     cloudState.area = area; cloudState.type = type; cloudState.label = label;
     cloudState.page = data.page; cloudState.total = data.total;
     $("#cloudPanel").classList.remove("hidden");
-    $("#cloudPanelTitle").textContent = `${label} · 歌手`;
-    $("#cloudPanelSummary").textContent = `${data.total} 位`;
+    cloudState.keyword = keyword || "";
+    $("#cloudPanelTitle").textContent = `${label || "全部"}${cloudState.keyword ? " · " + cloudState.keyword : ""} · 歌手 ${data.total}`;
+    $("#cloudSort").classList.remove("hidden");
     renderCloudPager();
     $("#cloudList").innerHTML = data.singers.map((s) =>
       `<div class="song cloud-singer" data-singer-id="${escapeHtml(s.id)}" data-singer-name="${escapeHtml(s.name)}">
         <div class="song-index">♪</div>
-        <div class="info"><b>${escapeHtml(s.name)}</b><p>${escapeHtml([s.area, s.type].filter(Boolean).join(" · "))}</p></div>
+        <div class="info"><b>${escapeHtml(s.name)}</b><p>${escapeHtml([s.area, s.type].filter(Boolean).join(" · "))}${s.song_count ? " · " + s.song_count + " 首" : ""}</p></div>
         <button class="order">看歌曲</button>
       </div>`).join("") || '<p class="cloud-empty">没有歌手</p>';
   } catch (error) { toast(error.message); }
@@ -415,6 +426,13 @@ $("#cloudList")?.addEventListener("click", (event) => {
   if (!row) return;
   loadCloudSongs(row.dataset.singerId, row.dataset.singerName, 1);
 });
+$("#cloudSort")?.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-sort]");
+  if (!button) return;
+  cloudState.sort = button.dataset.sort || "hot";
+  $$("#cloudSort button").forEach((item) => item.classList.toggle("active", item === button));
+  loadCloudSingers(cloudState.area, cloudState.type, cloudState.label, 1);
+});
 $("#cloudPrev")?.addEventListener("click", () => cloudTurnPage(-1));
 $("#cloudNext")?.addEventListener("click", () => cloudTurnPage(1));
 async function loadCloudSongs(singerId, name, page = 1) {
@@ -425,8 +443,8 @@ async function loadCloudSongs(singerId, name, page = 1) {
     cloudState.singerId = singerId; cloudState.singerName = name;
     cloudState.page = data.page; cloudState.total = data.total;
     $("#cloudPanel").classList.remove("hidden");
-    $("#cloudPanelTitle").textContent = `${name} · 云端歌曲`;
-    $("#cloudPanelSummary").textContent = `${data.total} 首`;
+    $("#cloudPanelTitle").textContent = `${name} · 云端歌曲 ${data.total}`;
+    $("#cloudSort").classList.add("hidden");
     renderCloudPager();
     $("#cloudList").innerHTML = data.songs.map((s) =>
       `<div class="song cloud-song-row">
@@ -476,7 +494,15 @@ document.addEventListener("click", async (event) => {
   }
 });
 
-$("#searchForm").addEventListener("submit", (event) => { event.preventDefault(); search(); });
+$("#searchForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  // 歌手模式：搜的是雲端曲庫的歌手（有選分類就只搜該分類）
+  if (uiState.searchMode === "singer") {
+    loadCloudSingers(cloudState.area, cloudState.type, cloudState.label, 1, $("#query").value.trim());
+    return;
+  }
+  search();
+});
 $("#more").addEventListener("click", () => search(false));
 $("#hotPrev").addEventListener("click", () => loadHot(uiState.hotPage - 1));
 $("#hotNext").addEventListener("click", () => loadHot(uiState.hotPage + 1));
@@ -510,6 +536,9 @@ window.setInterval(() => {
 refresh();
 loadHot(1);
 loadPlayerInfo();
+
+
+
 
 
 

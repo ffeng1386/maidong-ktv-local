@@ -212,17 +212,65 @@ class CloudLibrary {
   }
 
   /** 某個分類下的歌手，熱門優先。 */
-  singersInCategory({ area = '', type = '', offset = 0, limit = 30 } = {}) {
-    const { where, args } = categoryFilter(area, type);
-    return this.open().prepare(
-      `SELECT id, name, type, area, hot_score FROM singers
-       WHERE deleted_at IS NULL AND name_trim <> '' ${where}
-       ORDER BY hot_score DESC, name ASC LIMIT ? OFFSET ?`,
-    ).all(...args, limit, offset);
+  /** 歌手歌曲數統計檔（由 `node cloud-cli.js counts` 產生）。 */
+  countsPath() {
+    return path.join(path.dirname(this.dbPath), 'singer-song-counts.json');
   }
 
-  countSingersInCategory({ area = '', type = '' } = {}) {
-    const { where, args } = categoryFilter(area, type);
+  /**
+   * 每位歌手的歌曲數。這個統計要掃 78 萬筆關聯（實測約 20 秒），
+   * 所以不即時算：讀 cloud-cli 產生的統計檔；沒有檔案就回空 Map（UI 顯示「統計中」）。
+   */
+  songCounts() {
+    try {
+      const file = this.countsPath();
+      const stat = fs.statSync(file);
+      if (!this.songCountCache || this.countsMtime !== stat.mtimeMs) {
+        this.songCountCache = new Map(JSON.parse(fs.readFileSync(file, 'utf8')));
+        this.countsMtime = stat.mtimeMs;
+      }
+      return this.songCountCache;
+    } catch (_) {
+      return new Map();
+    }
+  }
+
+  /** 統計檔是否就緒（未就緒時「歌曲數」排序會退回熱度）。 */
+  countsReady() {
+    return this.songCounts().size > 0;
+  }
+
+  /**
+   * 某個分類下的歌手。
+   * sort: 'hot'（熱度，預設）| 'songs'（歌曲數多→少）| 'name'（拼音姓名 A-Z）
+   */
+  singersInCategory({ area = '', type = '', sort = 'hot', keyword = '', offset = 0, limit = 30 } = {}) {
+    const { where, args } = singerFilter(area, type, keyword);
+    const counts = this.songCounts();
+    const withCount = (row) => ({ ...row, song_count: counts.get(row.id) || 0 });
+
+    if (sort === 'songs') {
+      // 歌曲數要 join 1.4M 筆，改成撈整個分類後用記憶體計數排序（分頁再切）
+      const rows = this.open().prepare(
+        `SELECT id, name, type, area, hot_score, name_cap FROM singers
+         WHERE deleted_at IS NULL AND name_trim <> '' ${where}`,
+      ).all(...args);
+      rows.sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0)
+        || b.hot_score - a.hot_score
+        || String(a.name_cap || a.name).localeCompare(String(b.name_cap || b.name)));
+      return rows.slice(offset, offset + limit).map(withCount);
+    }
+
+    const order = sort === 'name' ? 'name_cap ASC, name ASC' : 'hot_score DESC, name ASC';
+    return this.open().prepare(
+      `SELECT id, name, type, area, hot_score, name_cap FROM singers
+       WHERE deleted_at IS NULL AND name_trim <> '' ${where}
+       ORDER BY ${order} LIMIT ? OFFSET ?`,
+    ).all(...args, limit, offset).map(withCount);
+  }
+
+  countSingersInCategory({ area = '', type = '', keyword = '' } = {}) {
+    const { where, args } = singerFilter(area, type, keyword);
     return this.open().prepare(
       `SELECT COUNT(*) AS c FROM singers
        WHERE deleted_at IS NULL AND name_trim <> '' ${where}`,
@@ -430,6 +478,22 @@ function categoryFilter(area, type) {
   if (area) { clauses.push('area=?'); args.push(area); }
   if (type) { clauses.push('type=?'); args.push(type); }
   return { where: clauses.length ? `AND ${clauses.join(' AND ')}` : '', args };
+}
+
+/**
+ * 歌手過濾：area / type / keyword。
+ * keyword 為 ASCII 時走拼音索引（name_cap/name_full GLOB），中文走 LIKE。
+ */
+function singerFilter(area, type, keyword) {
+  const { where, args } = categoryFilter(area, type);
+  const kw = String(keyword || '').trim();
+  if (!kw) return { where, args };
+  if (/^[\x00-\x7F]+$/.test(kw)) {
+    const pattern = kw.toUpperCase().replace(/\[/g, '[[]') + '*';
+    return { where: `${where} AND (name_cap GLOB ? OR name_full GLOB ?)`, args: [...args, pattern, pattern] };
+  }
+  const like = `%${kw}%`;
+  return { where: `${where} AND (name_trim LIKE ? OR name LIKE ?)`, args: [...args, like, like] };
 }
 
 const SONG_SELECT =

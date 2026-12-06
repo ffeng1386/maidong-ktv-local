@@ -40,3 +40,12 @@ input[type=range]::-webkit-slider-thumb{cursor:grab}input[type=range]::-webkit-s
 .cloud-tag { font-size: 12px; color: rgba(234,230,255,.45); align-self: center; padding-right: 4px; }
 .cloud-singer { cursor: pointer; }
 .cloud-singer .info b { font-size: 15px; }
+
+/* 歌手排序切換 */
+.cloud-sort { display: inline-flex; gap: 4px; background: rgba(255,255,255,.06); padding: 3px; border-radius: 999px; }
+.cloud-sort button {
+  border: 0; background: transparent; color: rgba(234,230,255,.7);
+  font-size: 12px; padding: 5px 10px; border-radius: 999px; line-height: 1;
+}
+.cloud-sort button.active { background: rgba(140,120,255,.85); color: #fff; }
+.cloud-singer .info p { font-size: 12px; }

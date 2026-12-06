@@ -124,7 +124,20 @@ const library = new Library(CONFIG.libraryRoots.concat(CONFIG.extraRoots || []),
 
 // 雲端曲庫（data\muse.db）：沒有這個檔案就整個功能隱藏，不影響本機播放。
 const cloud = new CloudLibrary({ dbPath: path.join(DATA_DIR, 'muse.db'), cacheDir: path.join(DATA_DIR, 'cloud-song') });
-if (cloud.available) console.log('[cloud] muse.db found, cloud library enabled');
+if (cloud.available) {
+  console.log('[cloud] muse.db found, cloud library enabled');
+  // 歌手歌曲數統計要掃 78 萬筆關聯（約 20 秒），沒檔案就在背景跑一次，跑完存檔重用
+  if (!cloud.countsReady()) {
+    try {
+      console.log('[cloud] building singer song counts in background...');
+      spawn(process.execPath, [path.join(ROOT, 'cloud-cli.js'), 'counts'], {
+        cwd: ROOT, stdio: 'ignore', windowsHide: true, detached: true,
+      }).unref();
+    } catch (error) {
+      console.error('[cloud] cannot start counts job:', error.message);
+    }
+  }
+}
 const scanned = library.scan();
 console.log(`[library] ${scanned} songs, roots: ${library.roots.join(' | ')}`);
 if (scanned === 0) console.log('[library] no songs found — check libraryRoots in config.json');
@@ -735,9 +748,14 @@ async function handleApi(req, res, url) {
       const type = url.searchParams.get('type') || '';
       const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
       const pageSize = Math.min(60, Math.max(1, Number(url.searchParams.get('pageSize')) || 30));
-      const total = cloud.countSingersInCategory({ area, type });
-      const singers = cloud.singersInCategory({ area, type, offset: (page - 1) * pageSize, limit: pageSize });
-      return json(res, { ok: true, page, pageSize, total, singers });
+      const rawSort = url.searchParams.get('sort') || 'hot';
+      const countsReady = cloud.countsReady();
+      const wanted = ['hot', 'songs', 'name'].includes(rawSort) ? rawSort : 'hot';
+      const sort = (wanted === 'songs' && !countsReady) ? 'hot' : wanted;
+      const keyword = (url.searchParams.get('q') || '').trim();
+      const total = cloud.countSingersInCategory({ area, type, keyword });
+      const singers = cloud.singersInCategory({ area, type, sort, keyword, offset: (page - 1) * pageSize, limit: pageSize });
+      return json(res, { ok: true, page, pageSize, sort, countsReady, keyword, total, singers });
     } catch (error) {
       console.error('[cloud] singers failed:', error.message);
       return json(res, { ok: false, error: error.message }, 500);
@@ -1035,6 +1053,8 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
+
 
 
 

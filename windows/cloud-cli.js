@@ -62,6 +62,18 @@ function fmt(song) {
       cloud.hot({ limit: 10 }).forEach((r) => console.log('  ' + fmt(r)));
       break;
     }
+    case 'counts': {
+      // 產生「每位歌手的歌曲數」統計檔（掃 78 萬筆關聯約 20 秒，所以只做一次）
+      const t0 = Date.now();
+      const rows = cloud.open().prepare(
+        'SELECT singer_id, COUNT(*) AS c FROM song_singer_relations WHERE deleted_at IS NULL GROUP BY singer_id',
+      ).all();
+      const file = path.join(DATA_DIR, 'singer-song-counts.json');
+      fs.writeFileSync(file, JSON.stringify(rows.map((r) => [r.singer_id, r.c])));
+      console.log(`counts: ${rows.length} singers -> ${file} (${Date.now() - t0}ms)`);
+      break;
+    }
+
     case 'fetch': {
       const musicno = rest[0];
       if (!musicno) { console.log('usage: node cloud-cli.js fetch <musicno>'); return; }
@@ -84,3 +96,4 @@ function fmt(song) {
       console.log('commands: sync | stat | search <kw> | singer <name> | hot | fetch <musicno>');
   }
 })().catch((error) => { console.error('\nFAILED:', error.message); process.exit(1); });
+
