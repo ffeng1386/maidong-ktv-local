@@ -1,0 +1,86 @@
+#!/usr/bin/env node
+'use strict';
+/**
+ * 雲端曲庫 CLI —— 用來在搬機前先確認「曲庫 + 取址 + 解密」這條鏈能不能通。
+ *
+ *   runtime\node.exe cloud-cli.js sync              # 下載/更新 muse.db（約 440MB → 1.04GB）
+ *   runtime\node.exe cloud-cli.js stat              # 看目前曲庫版本與歌曲數
+ *   runtime\node.exe cloud-cli.js search 告白气球    # 搜歌名
+ *   runtime\node.exe cloud-cli.js singer 周杰伦      # 搜歌手
+ *   runtime\node.exe cloud-cli.js hot               # 熱歌榜
+ *   runtime\node.exe cloud-cli.js fetch 7530462     # 取址 + 下載 + 解密，印出檔案路徑
+ */
+const path = require('node:path');
+const fs = require('node:fs');
+const { CloudLibrary } = require('./lib/cloud');
+
+const ROOT = __dirname;
+const DATA_DIR = path.join(ROOT, 'data');
+const CACHE_DIR = path.join(DATA_DIR, 'cloud-song');
+const DB_PATH = path.join(DATA_DIR, 'muse.db');
+
+const cloud = new CloudLibrary({ dbPath: DB_PATH, cacheDir: CACHE_DIR });
+const [command, ...rest] = process.argv.slice(2);
+
+function fmt(song) {
+  const singer = song.singer_names || '';
+  return `${song.name}${singer ? ' — ' + singer : ''}  [${song.filename}]  id=${song.id}`;
+}
+
+(async () => {
+  switch (command) {
+    case 'sync': {
+      const version = await cloud.sync({
+        onProgress: (pct, note) => process.stdout.write(`\r${String(pct).padStart(3)}% ${note || ''}          `),
+      });
+      process.stdout.write('\n');
+      console.log('曲庫版本:', version, '| 檔案:', DB_PATH);
+      break;
+    }
+    case 'stat': {
+      if (!cloud.available) { console.log('尚未下載曲庫，先跑：node cloud-cli.js sync'); return; }
+      const db = cloud.open();
+      const songs = db.prepare('SELECT COUNT(*) c FROM songs').get().c;
+      const singers = db.prepare('SELECT COUNT(*) c FROM singers').get().c;
+      console.log('曲庫版本:', cloud.version() || '(未知)', '| 歌曲:', songs, '| 歌手:', singers);
+      console.log('檔案大小:', (fs.statSync(DB_PATH).size / 1048576).toFixed(0), 'MB');
+      break;
+    }
+    case 'search': {
+      const rows = cloud.searchSongs(rest.join(' '), { limit: 10 });
+      console.log(`找到 ${rows.length} 筆：`);
+      rows.forEach((r) => console.log('  ' + fmt(r)));
+      break;
+    }
+    case 'singer': {
+      const rows = cloud.searchBySinger(rest.join(' '), { limit: 10 });
+      console.log(`找到 ${rows.length} 筆：`);
+      rows.forEach((r) => console.log('  ' + fmt(r)));
+      break;
+    }
+    case 'hot': {
+      cloud.hot({ limit: 10 }).forEach((r) => console.log('  ' + fmt(r)));
+      break;
+    }
+    case 'fetch': {
+      const musicno = rest[0];
+      if (!musicno) { console.log('用法: node cloud-cli.js fetch <musicno>'); return; }
+      console.log('取址中…');
+      const url = await cloud.resolveUrl(musicno);
+      console.log('播放地址:', url);
+      const file = await cloud.ensurePlayable({ filename: `${musicno}.ts` }, {
+        onProgress: (pct, note) => process.stdout.write(`\r${String(pct).padStart(3)}% ${note || ''}          `),
+      });
+      process.stdout.write('\n');
+      const size = (fs.statSync(file.path).size / 1048576).toFixed(1);
+      const head = Buffer.alloc(1);
+      const fd = fs.openSync(file.path, 'r');
+      fs.readSync(fd, head, 0, 1, 0);
+      fs.closeSync(fd);
+      console.log(`檔案: ${file.path}  ${size}MB  快取=${file.cached}  TS同步=${head[0] === 0x47 ? 'OK' : 'FAIL'}`);
+      break;
+    }
+    default:
+      console.log('指令: sync | stat | search <關鍵字> | singer <歌手> | hot | fetch <musicno>');
+  }
+})().catch((error) => { console.error('\n失敗:', error.message); process.exit(1); });
