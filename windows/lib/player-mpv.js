@@ -62,6 +62,7 @@ class MpvPlayer {
       '--keep-open=no',
       '--no-input-default-bindings',
       '--no-osd-bar',
+      '--sub-auto=no',
       '--ontop',
       '--volume=85',
       `--input-ipc-server=${this.pipe}`,
@@ -197,25 +198,43 @@ class MpvPlayer {
   /** 切換音軌：aid 可為 mpv 的 track id。 */
   async setAudioTrack(id) { return this.setProperty('aid', Number(id)).catch(() => {}); }
 
-  /** 回傳 { playing, position, duration, audioTracks: [{id, lang, title}] } */
+  /** 附加一個字幕檔並選取（字幕檔名跟影片不完全一致時由 server 比對後指定）。 */
+  async addSubtitle(file) {
+    return this.command(['sub-add', file, 'select']).catch(() => {});
+  }
+
+  /** 顯示／隱藏字幕（CC 開關）。 */
+  async setSubtitleVisible(visible) {
+    return this.setProperty('sub-visibility', !!visible).catch(() => {});
+  }
+
+  /** 回傳 { playing, position, duration, audioTracks, subtitleTracks, subtitleVisible } */
   async status() {
     if (!this.sock) return null;
     try {
-      const [pause, position, duration, idle, trackList] = await Promise.all([
+      const [pause, position, duration, idle, trackList, subVisible, sid] = await Promise.all([
         this.getProperty('pause'),
         this.getProperty('time-pos'),
         this.getProperty('duration'),
         this.getProperty('idle-active'),
         this.getProperty('track-list'),
+        this.getProperty('sub-visibility'),
+        this.getProperty('sid'),
       ]);
-      const audioTracks = Array.isArray(trackList)
-        ? trackList.filter((t) => t.type === 'audio').map((t) => ({ id: t.id, language: t.lang || '', title: t.title || '', codec: t.codec || '' }))
-        : [];
+      const pick = (type) => (Array.isArray(trackList)
+        ? trackList.filter((t) => t.type === type).map((t) => ({
+          id: t.id, language: t.lang || '', title: t.title || '', codec: t.codec || '',
+          external: !!t.external,
+        }))
+        : []);
       return {
         state: idle ? 'stopped' : (pause ? 'paused' : 'playing'),
         time: typeof position === 'number' ? position : 0,
         length: typeof duration === 'number' ? duration : 0,
-        audioTracks,
+        audioTracks: pick('audio'),
+        subtitleTracks: pick('sub'),
+        subtitleVisible: !!subVisible,
+        subtitleId: sid === undefined ? null : sid,
       };
     } catch (_) { return null; }
   }
@@ -236,5 +255,6 @@ class MpvPlayer {
 }
 
 module.exports = { MpvPlayer };
+
 
 

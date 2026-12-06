@@ -1,4 +1,4 @@
-﻿# 把控制列開成「貼在螢幕底部、無標題列、永遠置頂」的小視窗。
+# 把控制列開成「貼在螢幕底部、無標題列、永遠置頂」的小視窗。
 # 由 launch.ps1 呼叫（在 mpv/VLC 原生播放模式下使用）。
 param([int]$Height = 0)
 
@@ -169,9 +169,24 @@ $WS_EX_TOOLWINDOW = 0x00000080
 
 # 把瀏覽器行程的 PID 寫下來，關機時後端直接殺這個 PID（比用視窗標題比對可靠）
 try {
-  [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'bar.pid'), [string]$proc.Id)
-} catch {
+  [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot 'bar.pid'), [string]$proc.Id)} catch {
   Write-Host "[control-bar] writing bar.pid failed: $($_.Exception.Message)"
+}
+
+# 把 mpv 視窗擺到狀態列下方、鋪滿剩下的工作區。
+# 不在 Node 那邊算：Node 拿到的螢幕尺寸會被 DPI 虛擬化（實測 1920x1020 變成 1536x816），
+# 這裡跟狀態列同一個行程環境，座標才是實體像素。
+$videoTop = $bounds.Y + $barPx
+$videoH = $bounds.Height - $barPx
+for ($i = 0; $i -lt 20; $i++) {
+  $mpvProc = Get-Process mpv -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($mpvProc -and $mpvProc.MainWindowHandle -ne [IntPtr]::Zero) {
+    [MaidongWin]::SetWindowPos($mpvProc.MainWindowHandle, [IntPtr](-1),
+      $bounds.X, $videoTop, $bounds.Width, $videoH, 0x0040) | Out-Null
+    Write-Host "[control-bar] mpv window -> ($($bounds.X),$videoTop) $($bounds.Width)x$videoH"
+    break
+  }
+  Start-Sleep -Milliseconds 250
 }
 
 Write-Host "[control-bar] ${winW}x$barPx (bar $Height, insets $leftInset/$topInset/$rightInset/$bottomInset, dpi $dpi) @ ($finalX,$finalY) topmost=$topmost"

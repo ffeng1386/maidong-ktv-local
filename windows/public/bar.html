@@ -51,12 +51,13 @@
   <div id="queue">佇列 0</div>
   <span class="sep"></span>
   <div id="phone">手機點歌 —</div>
+  <button id="cc" title="字幕開關（CC）">CC</button>
   <button id="rescan" title="重新掃描曲庫">⟳</button>
   <button id="exit" class="danger" title="關閉播放端">⏻ EXIT</button>
 
 <script>
 const el = (id) => document.getElementById(id);
-const ui = { playing: false, vocalMode: 'accompany', dragging: false };
+const ui = { playing: false, vocalMode: 'accompany', dragging: false, subtitleVisible: true };
 
 async function call(path, method, body) {
   try {
@@ -121,6 +122,8 @@ async function tick() {
     el('original').classList.toggle('on', ui.vocalMode === 'original');
     el('accompany').classList.toggle('on', ui.vocalMode === 'accompany');
     el('queue').textContent = `佇列 ${s.queueSize ?? 0}`;
+    ui.subtitleVisible = s.subtitleVisible !== false;
+    el('cc').classList.toggle('on', ui.subtitleVisible);
     if (typeof s.musicVolume === 'number' && !ui.dragging) {
       el('vol').value = String(s.musicVolume);
       el('volNum').textContent = String(s.musicVolume);
@@ -149,6 +152,14 @@ async function loadServerInfo() {
 }
 loadServerInfo();
 setInterval(loadServerInfo, 30000);
+
+// CC 字幕開關
+el('cc').addEventListener('click', async () => {
+  const next = !ui.subtitleVisible;
+  await call('/api/v1/player/subtitle', 'POST', { visible: next });
+  ui.subtitleVisible = next;
+  el('cc').classList.toggle('on', next);
+});
 
 // 手動重掃曲庫（新增檔案後不想等 watcher 就用這個）
 const rescanBtn = document.getElementById('rescan');
@@ -189,5 +200,6 @@ exitBtn.addEventListener('click', async () => {
 </script>
 </body>
 </html>
+
 
 

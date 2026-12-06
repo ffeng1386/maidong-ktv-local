@@ -90,6 +90,7 @@ tar -xf mpv-x86_64-20261204-git-*.7z -C windows\mpv
 - **置頂的是影片視窗（mpv `--ontop`），不是狀態列** —— 這樣影片會蓋住狀態列底部那
   7px 的非客戶區，不會露出一條亮邊（用 `SetWindowRgn`、DWM 邊框色都壓不住 Chromium 的合成層）
 - 兩者**不重疊**：影片從狀態列下緣（arHeight）開始鋪，只在邊界處由影片蓋掉那 7px
+- 影片視窗的位置/大小由 control-bar.ps1 用 Win32 SetWindowPos 擺（跟狀態列同一個 DPI 環境）；server.js 不自己算 —— Node 拿到的螢幕尺寸會被 DPI 虛擬化（1920x1020 變成 1536x816），算出來會只鋪 80%
 - 狀態列高度由 `config.json` 的 `barHeight` 控制（CSS px）
   - `"barHeight": 48` → 預設
   - `"barHeight": 0` → 不要狀態列，影片鋪滿工作區
@@ -104,6 +105,8 @@ tar -xf mpv-x86_64-20261204-git-*.7z -C windows\mpv
 | ⏭ | 切歌 | `{"action":"next"}` |
 | 音量滑桿 | 只改 App 輸出音量，不動系統音量 | `PATCH /api/v1/player/audio {"musicVolume":0-100}` |
 | 原唱 / 伴唱 | 切換音軌（不會重播） | `PATCH /api/v1/player/audio {"vocalMode":"original"\|"accompany"}` |
+| CC | 字幕開關（**預設關閉**，開著時按鈕藍底）。只有 mpv 模式有效 | `POST /api/v1/player/subtitle {"visible":true\|false}` |
+| ⟳ | 重新掃描曲庫（按鈕上會顯示掃到幾首） | `POST /api/v1/library/rescan` |
 | ⏻ EXIT | 關閉整個播放端（播放器＋狀態列＋後端）。**要按兩次**：第一次變成「確定關閉?」，3 秒內再按一次才真的關 | `POST /api/v1/shutdown` |
 
 ---
@@ -254,6 +257,31 @@ HTTP 介面（`127.0.0.1:8099`）。兩者都包成同一個介面，上層邏�
 
 ---
 
+## 八點五、字幕（CC）
+
+**預設關閉**，按狀態列的 **CC** 開啟（開著時按鈕藍底）。設定會存進 `state.json`，下一首沿用。
+
+字幕來源有兩種：
+
+1. **影片內嵌字幕軌**（有些 KTV 檔會帶，常見是拼音或簡體）
+2. **同資料夾的外掛字幕檔**：`.srt` / `.ass` / `.ssa` / `.vtt`
+
+外掛字幕的檔名**不必跟影片完全一樣**。程式會自己做寬鬆比對
+（去掉 `_KTV`、`_noMV`、`_aligned`、`伴奏` 這類標記與標點後，允許「包含」或 edit distance ≤ 2）：
+
+| 影片 | 字幕檔 | 結果 |
+|---|---|---|
+| `張天賦 - 至少相擁沒錯_KTV_noMV.mp4` | `張天賦 - 至少相擁**不**錯.srt` | ✅ 差一個字也配得上 |
+| `周柏豪 - 純粹想哭_KTV_withMV.mp4` | `周柏豪 - 純粹想哭_aligned.srt` | ✅ |
+| 任何影片 | `xxx.lrc` | ❌ 不支援（LRC 是時間軸歌詞，mpv 吃不了，要先轉 SRT） |
+
+實作：mpv 以 `--sub-auto=no` 啟動（避免它自己配錯），由 `server.js` 的
+`findSubtitleFor()` 找檔後用 `sub-add` 掛上去；CC 開關對應 mpv 的 `sub-visibility`。
+
+> VLC 備援模式沒有字幕開關（它的 HTTP 介面沒有這個指令）。
+
+---
+
 ## 九、HTTP API
 
 播放端刻意跟 Android 版的 `LocalRemoteServer` 對齊，所以手機頁可以直接共用。
@@ -374,6 +402,7 @@ runtime\node.exe cloud-cli.js fetch 7338267    # 取址→下載→解密，成�
 - 瀏覽器模式不能切原唱／伴唱
 - 狀態列是瀏覽器視窗，第一次啟動會多花 1～2 秒
 - 沒有帳號驗證，請只在內網使用
+
 
 
 

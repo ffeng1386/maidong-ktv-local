@@ -219,12 +219,12 @@ function mpvWindowRect() {
 const mpv = new MpvPlayer({
   exe: MPV_EXE,
   onEnd: onTrackEnd,
-  // 電視用法：無邊框。控制列佔螢幕最底部 BAR_HEIGHT px，影片只鋪上面那塊，
-  // 兩者不重疊 —— 就不用跟 mpv 的全螢幕獨佔搶 z-order。
-  fullscreen: CONFIG.mpvFullscreen !== false,
+  // 電視用法：無邊框、不自己算 geometry —— 視窗位置交給 control-bar.ps1，
+  // 它跟狀態列在同一個 DPI 環境裡，擺出來的座標才會準（Node 這邊拿到的螢幕尺寸會被 DPI 虛擬化）。
+  fullscreen: false,
   borderless: CONFIG.mpvBorderless !== false,
   osc: CONFIG.mpvOsc === true,
-  windowRect: mpvWindowRect(),
+  windowRect: null,
 });
 const vlc = new VlcPlayer({
   exe: VLC_EXE,
@@ -235,7 +235,7 @@ const vlc = new VlcPlayer({
   fullscreen: CONFIG.vlcFullscreen !== false,
 });
 
-/** 兩種播放器統一介面：{kind, play, pause, resume, seek, setVolume, setAudioTrack, status, stop, shutdown} */
+/** 兩種播放器統一介面：{kind, play, pause, resume, seek, setVolume, setAudioTrack, setSubtitleVisible, status, stop, shutdown} */
 const engines = {
   mpv: {
     kind: 'mpv',
@@ -245,6 +245,8 @@ const engines = {
     seek: (s) => mpv.seek(s),
     setVolume: (v) => mpv.setVolume(v),
     setAudioTrack: (id) => mpv.setAudioTrack(id),
+    setSubtitleVisible: (visible) => mpv.setSubtitleVisible(visible),
+    addSubtitle: (file) => mpv.addSubtitle(file),
     status: () => mpv.status(),
     stop: () => mpv.stop(),
     shutdown: () => mpv.shutdown(),
@@ -257,6 +259,9 @@ const engines = {
     seek: (s) => vlc.seek(s),
     setVolume: (v) => vlc.setVolume(v),
     setAudioTrack: (id) => vlc.setAudioTrack(id),
+    // VLC 的 HTTP 介面沒有單純的字幕開關；記在 state 裡但不生效（mpv 才有）
+    setSubtitleVisible: async () => {},
+    addSubtitle: async () => {},
     status: async () => {
       const st = await vlc.status();
       if (!st) return null;
@@ -314,6 +319,7 @@ const state = {
   musicVolume: 85,
   micVolume: 70,
   vocalMode: 'accompany',
+  subtitleVisible: false,  // CC 字幕開關（mpv 的 sub-visibility），預設關閉
   equalizer: JSON.parse(JSON.stringify(DEFAULT_EQ)),
 };
 
@@ -330,7 +336,7 @@ function pickRandomSong(avoidId = null) {
  * 只有「設定」會被記住；播放 session（已點清單、正在播的公放歌）每次啟動都從乾淨的狀態開始。
  * 這樣重開之後不會出現「上一輪的歌還掛在狀態列、但那首其實沒在播」的假象。
  */
-const PERSISTED_KEYS = ['musicVolume', 'micVolume', 'vocalMode', 'autoNext', 'equalizer'];
+const PERSISTED_KEYS = ['musicVolume', 'micVolume', 'vocalMode', 'autoNext', 'equalizer', 'subtitleVisible'];
 
 function loadState() {
   state.queue = [];
@@ -386,10 +392,70 @@ async function startCurrent() {
     await engine.play(full.path, { accompaniment, volume: state.musicVolume });
     state.playing = true;
     await applyAudioMode(song);
+    const subFile = findSubtitleFor(full.path, song.title);
+    if (subFile) await engine.addSubtitle(subFile).catch(() => {});
+    await engine.setSubtitleVisible(state.subtitleVisible).catch(() => {});
   } catch (error) {
     console.error('[player] playback failed', error.message);
     state.playing = false;
   }
+}
+
+// ── 字幕檔比對 ──────────────────────────────────────────────────────────
+// 檔名常常跟影片不完全一樣（`至少相擁不錯.srt` vs `至少相擁沒錯.mp4`、
+// `..._aligned.srt` vs `..._KTV_withMV.mp4`），mpv 內建的 sub-auto 配不上，
+// 所以自己比對：去掉版本標記與標點後，做「包含」或 edit distance <= 2 的寬鬆比對。
+const SUB_EXT = new Set(['.srt', '.ass', '.ssa', '.vtt']);
+
+function normForMatch(text) {
+  return String(text || '')
+    .replace(/\.[^.]+$/, '')
+    .replace(/(ktv|withmv|nomv|aligned|trimmed|伴奏|純伴奏|纯伴奏|原唱|人聲|人声|雙軌|双轨)/gi, '')
+    .replace(/[^\p{L}\p{N}]/gu, '')
+    .toLowerCase();
+}
+
+function editDistance(a, b) {
+  const m = a.length; const n = b.length;
+  if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+
+/** 找同一資料夾裡最像這首歌的字幕檔，找不到回 null。 */
+function findSubtitleFor(videoPath, title) {
+  try {
+    const dir = path.dirname(videoPath);
+    const wants = [normForMatch(title), normForMatch(path.basename(videoPath))].filter(Boolean);
+    if (!wants.length) return null;
+    let best = null;
+    let bestDistance = Infinity;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!SUB_EXT.has(ext)) continue;
+      const candidate = normForMatch(entry.name);
+      if (!candidate) continue;
+      for (const want of wants) {
+        if (candidate === want || candidate.includes(want) || want.includes(candidate)) {
+          return path.join(dir, entry.name);
+        }
+        const distance = editDistance(candidate, want);
+        if (distance <= 2 && distance < bestDistance) {
+          bestDistance = distance;
+          best = path.join(dir, entry.name);
+        }
+      }
+    }
+    return best;
+  } catch (_) { return null; }
 }
 
 // ── 切歌／續播（對齊 Android 版 advancePlayback 的語意）─────────────────
@@ -477,6 +543,7 @@ async function syncPlayer() {
   state.duration = typeof st.length === 'number' ? st.length : 0;
   if (st.state === 'playing') state.playing = true;
   else if (st.state === 'paused') state.playing = false;
+  if (typeof st.subtitleVisible === 'boolean') state.subtitleVisible = st.subtitleVisible;
 }
 setInterval(() => { syncPlayer().catch(() => {}); }, 1000);
 
@@ -607,6 +674,7 @@ async function handleApi(req, res, url) {
       equalizer: state.equalizer,
       mode: engineKind,
       restartToken: state.restartToken || 0,
+      subtitleVisible: state.subtitleVisible !== false,
       server: 'windows',
     });
   }
@@ -731,6 +799,15 @@ async function handleApi(req, res, url) {
     else if (action === 'stop') { await stopPlayback(); return json(res, { ok: true, playing: state.playing }); }
     saveState();
     return json(res, { ok: true, playing: state.playing });
+  }
+
+  // CC 字幕開關
+  if (pathname === '/api/v1/player/subtitle' && req.method === 'POST') {
+    const body = await readBody(req);
+    state.subtitleVisible = body.visible !== false;
+    if (engine) await engine.setSubtitleVisible(state.subtitleVisible).catch(() => {});
+    saveState();
+    return json(res, { ok: true, subtitleVisible: state.subtitleVisible });
   }
 
   if (pathname === '/api/v1/player/audio' && req.method === 'PATCH') {
@@ -892,6 +969,12 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
+
+
+
+
+
 
 
 
