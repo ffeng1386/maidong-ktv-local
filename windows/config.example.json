@@ -1,13 +1,22 @@
 {
   "port": 8765,
+  "publicHost": "",
   "libraryRoots": [
     "songs"
   ],
   "extraRoots": [],
   "player": "auto",
+  "autoNext": true,
+  "barHeight": 48,
   "mpvPath": "mpv\\mpv.exe",
+  "mpvFullscreen": true,
+  "mpvBorderless": true,
+  "mpvOsc": false,
   "vlcPath": "vlc\\vlc.exe",
   "vlcPort": 8099,
   "vlcPassword": "maidong",
+  "vlcFullscreen": true,
+  "audioTrackOriginal": 1,
+  "audioTrackAccompany": 2,
   "dataDir": "data"
 }

@@ -17,9 +17,24 @@ function escapeHtml(value) {
 function setConnected(connected) {
   uiState.connected = connected;
   $("#offline").classList.toggle("hidden", connected);
+  // 明示這支手機控制的是哪一台播放端。優先顯示播放端自己回報的區網位址，
+  // 避免用到 localhost 這類手機根本連不上的位址。
+  const target = playerInfo && playerInfo.address
+    ? `${playerInfo.host} · ${playerInfo.address}:${playerInfo.port}`
+    : location.host;
   $("#connection").innerHTML = connected
-    ? "<span></span>已连接麦动 KTV"
+    ? `<span></span>已连接 ${escapeHtml(target)}`
     : "<span></span>正在连接麦动 KTV…";
+}
+
+/** 問播放端「你是哪一台」：拿到 hostname 與手機該連的區網位址。 */
+let playerInfo = null;
+async function loadPlayerInfo() {
+  try {
+    const response = await fetch("/api/v1/server", { cache: "no-store" });
+    const info = await response.json();
+    if (info && info.ok) playerInfo = info;
+  } catch (_) { /* 舊版伺服器沒有這支 API，退回顯示連線位址 */ }
 }
 
 async function api(path, options = {}) {
@@ -382,3 +397,4 @@ document.addEventListener("visibilitychange", () => { uiState.visible = !documen
 window.setInterval(() => { if (uiState.visible && !uiState.busy) refresh(); }, 1000);
 refresh();
 loadHot(1);
+loadPlayerInfo();

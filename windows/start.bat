@@ -1,66 +1,53 @@
 @echo off
-rem Maidong KTV - Windows 播放端啟動腳本
-rem 1) 啟動 Node 後端 (http://localhost:8765)
-rem 2) 用 Edge Kiosk 全螢幕打開播放頁 /tv
+rem 用 UTF-8 顯示中文，否則 cmd 會用 ANSI 讀這個檔案、中文全變亂碼
+chcp 65001 >nul 2>nul
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
+
+echo ============================================
+echo   Maidong KTV - Windows player
+echo ============================================
+echo Folder: %~dp0
+echo.
 
 rem 優先用資料夾內附的 node（免安裝版），沒有才找系統的
 set "NODE="
 if exist "%~dp0runtime\node.exe" set "NODE=%~dp0runtime\node.exe"
 if not defined NODE (
-  where node >nul 2>nul
-  if not errorlevel 1 set "NODE=node"
+  for /f "delims=" %%I in ('where node 2^>nul') do if not defined NODE set "NODE=%%I"
 )
 if not defined NODE (
-  echo [錯誤] 找不到 node.exe，請先安裝 Node.js 22 以上版本: https://nodejs.org/
+  echo [ERROR] node.exe not found. Install Node.js 22+: https://nodejs.org/
+  echo.
   pause
   exit /b 1
 )
+echo [1/3] Node: %NODE%
+"%NODE%" --version
+echo.
 
 if not exist "config.json" (
   if exist "config.example.json" copy /y "config.example.json" "config.json" >nul
+  echo [INFO] config.json created. Set libraryRoots to your songs folder.
+)
+
+rem 先看看 8765 有沒有被別人占用
+netstat -ano | findstr /R /C:":8765 .*LISTENING" >nul 2>nul
+if not errorlevel 1 (
+  echo [WARN] port 8765 is already in use; the player may fail to start.
+  netstat -ano | findstr ":8765"
   echo.
-  echo ============================================================
-  echo  第一次啟動：已建立 config.json
-  echo  請用記事本把 libraryRoots 改成放歌的磁碟路徑，例如：
-  echo      "libraryRoots": ["D:\\KTV\\songs"]
-  echo  改好後再雙擊 start.bat。
-  echo ============================================================
-  start "" notepad "config.json"
-  pause
-  exit /b 0
 )
 
-echo 啟動 Maidong KTV 後端...
-start "Maidong KTV Server" cmd /c ""!NODE!" server.js"
-
-rem 等後端起來
-timeout /t 2 /nobreak >nul
-
-set "BROWSER="
-for %%P in (
-  "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
-  "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
-  "%LocalAppData%\Microsoft\Edge\Application\msedge.exe"
-  "%ProgramFiles%\Google\Chrome\Application\chrome.exe"
-  "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"
-  "%LocalAppData%\Google\Chrome\Application\chrome.exe"
-) do (
-  if not defined BROWSER if exist "%%~P" set "BROWSER=%%~P"
-)
-
-if not defined BROWSER (
-  echo [提示] 找不到 Edge/Chrome，請手動用瀏覽器打開 http://localhost:8765/tv
-  start "" http://localhost:8765/tv
-  exit /b 0
-)
-
-start "" "!BROWSER!" --kiosk "http://localhost:8765/tv" ^
-  --autoplay-policy=no-user-gesture-required ^
-  --disable-features=Translate,msEdgeTranslate --no-first-run --disable-session-crashed-bubble
-
+echo [2/3] opening player window (status bar for mpv/VLC, fullscreen page for browser)
+start "" /min powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch.ps1"
+echo [3/3] starting backend... keep this window open; closing it stops the player.
+echo       the phone URL is printed below.
 echo.
-echo 手機點歌：手機連同一個 Wi-Fi，打開上面視窗顯示的區網網址（例如 http://192.168.1.x:8765/）
-echo 關閉播放端：直接關掉 Edge 視窗與 "Maidong KTV Server" 視窗。
-endlocal
+"%NODE%" server.js
+echo.
+echo ============================================
+echo   Player stopped.
+echo   If you see an error above, screenshot this window.
+echo ============================================
+pause

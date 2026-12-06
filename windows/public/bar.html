@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="google" content="notranslate">
+<title>MaidongBar</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+  body {
+    position: fixed; inset: 0;
+    background: #000; color: #dfe7f5;
+    font-family: "Microsoft YaHei", "PingFang TC", system-ui, sans-serif;
+    display: flex; align-items: center; gap: 10px; padding: 0 14px;
+  }
+  #song { flex: 1; min-width: 0; font-size: 16px; color: #dbe4f2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #song small { color: #8b98ab; font-size: 14px; margin-left: 8px; }
+  button {
+    background: #171b24; border: 1px solid #262c38;
+    color: #dfe7f5; border-radius: 7px; padding: 6px 13px; font-size: 15px;
+    cursor: pointer; transition: background .15s;
+  }
+  button:hover { background: #222836; }
+  button.on { background: #2f3aa8; border-color: #4a58c8; color: #fff; }
+  .vol { display: flex; align-items: center; gap: 7px; color: #93a1b5; font-size: 14px; }
+  .vol input { width: 120px; accent-color: #5f6fe0; }
+  .vol b { min-width: 30px; text-align: right; color: #cfd9ea; font-size: 14px; }
+  .sep { width: 1px; height: 24px; background: #2b3240; }
+  #queue { font-size: 14px; color: #8b98ab; white-space: nowrap; }
+  /* 手機點歌網址：用黃色標出來，讓人在客廳一眼就看到 */
+  #phone { font-size: 15px; font-weight: 700; color: #ffd54a; white-space: nowrap; }
+  /* 關機鈕：要按兩次才真的關（第一次變成「確定關閉?」） */
+  button.danger { background: #2a1216; border-color: #4a1e26; color: #ff8b9a; margin-left: 2px; }
+  button.danger:hover { background: #3a1720; }
+  button.danger.armed { background: #b3212f; border-color: #ff5a6a; color: #fff; }
+</style>
+</head>
+<body>
+  <div id="song">—</div>
+  <button id="replay" title="從頭重唱">↻</button>
+  <button id="play" title="播放／暫停">▶</button>
+  <button id="next" title="切歌">⏭</button>
+  <span class="sep"></span>
+  <label class="vol">音量<input id="vol" type="range" min="0" max="100" value="85"><b id="volNum">85</b></label>
+  <span class="sep"></span>
+  <button id="original">原唱</button>
+  <button id="accompany">伴唱</button>
+  <span class="sep"></span>
+  <div id="queue">佇列 0</div>
+  <span class="sep"></span>
+  <div id="phone">手機點歌 —</div>
+  <button id="exit" class="danger" title="關閉播放端">⏻ EXIT</button>
+
+<script>
+const el = (id) => document.getElementById(id);
+const ui = { playing: false, vocalMode: 'accompany', dragging: false };
+
+async function call(path, method, body) {
+  try {
+    const res = await fetch(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+    });
+    return await res.json();
+  } catch (_) { return { ok: false }; }
+}
+
+async function act(action) {
+  await call('/api/v1/player/actions', 'POST', { action });
+  tick();
+}
+
+el('play').addEventListener('click', () => act(ui.playing ? 'pause' : 'resume'));
+el('replay').addEventListener('click', () => act('replay'));
+el('next').addEventListener('click', () => act('next'));
+
+async function setVocal(mode) {
+  await call('/api/v1/player/audio', 'PATCH', { vocalMode: mode });
+  tick();
+}
+el('original').addEventListener('click', () => setVocal('original'));
+el('accompany').addEventListener('click', () => setVocal('accompany'));
+
+let volumeTimer = null;
+el('vol').addEventListener('input', (e) => {
+  const v = Number(e.target.value);
+  ui.dragging = true;
+  el('volNum').textContent = v;
+  clearTimeout(volumeTimer);
+  volumeTimer = setTimeout(() => call('/api/v1/player/audio', 'PATCH', { musicVolume: v }), 120);
+});
+el('vol').addEventListener('change', () => { ui.dragging = false; });
+el('vol').addEventListener('blur', () => { ui.dragging = false; });
+
+async function tick() {
+  try {
+    const res = await fetch('/api/v1/state', { cache: 'no-store' });
+    const s = await res.json();
+    ui.playing = !!s.playing;
+    ui.vocalMode = s.vocalMode || 'accompany';
+
+    const cur = s.current;
+    if (cur) {
+      const mins = Math.floor((s.position || 0) / 60);
+      const secs = String(Math.floor((s.position || 0) % 60)).padStart(2, '0');
+      el('song').innerHTML = '';
+      el('song').textContent = `${cur.singer ? cur.singer + ' - ' : ''}${cur.title}`;
+      const meta = document.createElement('small');
+      meta.textContent = `${mins}:${secs}${s.playing ? '' : '（暫停）'}${s.random ? ' · 公放' : ''}`;
+      el('song').appendChild(meta);
+    } else {
+      el('song').textContent = '等歌中…  用手機點歌';
+    }
+
+    el('play').textContent = s.playing ? 'Ⅱ' : '▶';
+    el('original').classList.toggle('on', ui.vocalMode === 'original');
+    el('accompany').classList.toggle('on', ui.vocalMode === 'accompany');
+    el('queue').textContent = `佇列 ${s.queueSize ?? 0}`;
+    if (typeof s.musicVolume === 'number' && !ui.dragging) {
+      el('vol').value = String(s.musicVolume);
+      el('volNum').textContent = String(s.musicVolume);
+    }
+  } catch (_) {
+    el('song').textContent = '連不上播放端…';
+  }
+}
+
+tick();
+setInterval(tick, 1000);
+
+// 手機點歌網址（播放端自己的區網 IP，不是 localhost）
+async function loadServerInfo() {
+  try {
+    const res = await fetch('/api/v1/server', { cache: 'no-store' });
+    const info = await res.json();
+    if (!info || !info.ok) return;
+    const elp = document.getElementById('phone');
+    if (info.address) {
+      elp.textContent = `手機點歌 ${info.phoneUrl || `http://${info.address}:${info.port}/`}`;
+    } else {
+      elp.textContent = '手機點歌：未取得區網 IP';
+    }
+  } catch (_) { /* 舊版伺服器沒有這支 API */ }
+}
+loadServerInfo();
+setInterval(loadServerInfo, 30000);
+
+// 關機：第一次點只「上膛」3 秒，第二次才真的關（避免在客廳誤觸）
+let exitArmed = false;
+let exitTimer = null;
+const exitBtn = document.getElementById('exit');
+exitBtn.addEventListener('click', async () => {
+  if (!exitArmed) {
+    exitArmed = true;
+    exitBtn.textContent = '確定關閉?';
+    exitBtn.classList.add('armed');
+    exitTimer = setTimeout(() => {
+      exitArmed = false;
+      exitBtn.textContent = '⏻ EXIT';
+      exitBtn.classList.remove('armed');
+    }, 3000);
+    return;
+  }
+  clearTimeout(exitTimer);
+  exitBtn.textContent = '關閉中…';
+  exitBtn.disabled = true;
+  try { await fetch('/api/v1/shutdown', { method: 'POST' }); } catch (_) {}
+  setTimeout(() => window.close(), 400);
+});
+</script>
+</body>
+</html>
+
+

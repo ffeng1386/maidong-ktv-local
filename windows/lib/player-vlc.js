@@ -20,11 +20,12 @@ class VlcPlayer {
    * @param {string} options.password   HTTP 介面密碼
    * @param {Function} options.onEnd    播完回呼
    */
-  constructor({ exe, port = 8099, password = 'maidong', onEnd = null }) {
+  constructor({ exe, port = 8099, password = 'maidong', onEnd = null, fullscreen = true }) {
     this.exe = exe;
     this.port = port;
     this.password = password;
     this.onEnd = onEnd;
+    this.fullscreen = fullscreen;
     this.proc = null;
     this.base = `http://127.0.0.1:${port}`;
     this.auth = 'Basic ' + Buffer.from(`:${password}`).toString('base64');
@@ -55,7 +56,7 @@ class VlcPlayer {
    * @param {{accompaniment?: string|null, volume?: number}} options
    */
   async play(file, { accompaniment = null, volume = 85 } = {}) {
-    if (!this.available) throw new Error(`找不到 VLC: ${this.exe}`);
+    if (!this.available) throw new Error(`VLC not found: ${this.exe}`);
     await this.stop();
 
     const args = [
@@ -70,6 +71,7 @@ class VlcPlayer {
       '--play-and-exit',
       '--volume', String(Math.round(Math.max(0, Math.min(100, volume)) * 2.56)),
     ];
+    if (this.fullscreen) args.push('--fullscreen');
     if (accompaniment) args.push('--input-slave=' + accompaniment);
     args.push(file);
 
@@ -86,7 +88,7 @@ class VlcPlayer {
       if (st) return true;
       await new Promise((r) => setTimeout(r, 250));
     }
-    throw new Error('VLC HTTP 介面沒有回應（畫面可能仍已開始播放）');
+    throw new Error('VLC HTTP interface not responding (playback may have started)');
   }
 
   async pause() { return this.command('pl_forcepause').catch(() => this.command('pl_pause')); }

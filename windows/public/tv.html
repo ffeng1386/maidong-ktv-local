@@ -23,12 +23,31 @@
   #singer { font-size: 18px; color: #9fb0c8; }
   #meta { position: fixed; top: 24px; right: 34px; font-size: 15px; color: #7f8ea6; text-align: right; }
   #queueHint { position: fixed; top: 24px; left: 34px; font-size: 15px; color: #7f8ea6; }
+  #addr { position: fixed; top: 52px; left: 34px; font-size: 15px; color: #8ea0bd; letter-spacing: .2px; }
+  #addr b { color: #cfd9ea; font-weight: 600; }
   #badge { display: inline-block; margin-left: 10px; padding: 3px 10px; border-radius: 999px;
     background: rgba(120,140,255,.18); color: #b9c6ff; font-size: 13px; }
   #toast { position: fixed; left: 50%; bottom: 120px; transform: translateX(-50%) translateY(14px);
     background: rgba(20,24,34,.95); border: 1px solid rgba(255,255,255,.1); padding: 12px 20px;
     border-radius: 12px; opacity: 0; transition: .25s; pointer-events: none; }
   #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* 播放控制列：VLC/mpv 模式下唯一能直接操作播放的方法 */
+  #hud { bottom: 76px; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; height: 76px;
+    display: flex; align-items: center; gap: 14px; padding: 0 34px;
+    background: rgba(6,8,14,.92); border-top: 1px solid rgba(255,255,255,.09); z-index: 5; }
+  #bar button { background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14);
+    color: #e7edf7; border-radius: 10px; padding: 9px 16px; font-size: 15px; cursor: pointer;
+    transition: background .15s, border-color .15s; }
+  #bar button:hover { background: rgba(255,255,255,.16); }
+  #bar button.primary { min-width: 96px; }
+  #bar button.on { background: linear-gradient(180deg,#3a4bd8,#26308f); border-color: rgba(130,150,255,.55); color: #fff; }
+  #bar .vol { display: flex; align-items: center; gap: 10px; color: #93a3bb; font-size: 14px; }
+  #bar .vol input { width: 170px; accent-color: #6b7cff; }
+  #bar .vol b { min-width: 34px; color: #dfe7f5; font-weight: 600; }
+  #bar .segp { display: flex; gap: 8px; margin-left: auto; }
+  #bar .sep { width: 1px; height: 26px; background: rgba(255,255,255,.1); }
 </style>
 </head>
 <body>
@@ -41,11 +60,25 @@
   </div>
 
   <div id="queueHint">佇列 <span id="qcount">0</span><span id="badge">电脑播放端</span></div>
+  <div id="addr">—</div>
   <div id="meta"><span id="clock"></span></div>
 
   <div id="hud" class="hidden">
     <div id="title">—</div>
     <div id="singer"></div>
+  </div>
+
+  <div id="bar">
+    <button id="btnReplay" title="從頭重唱">↻ 重唱</button>
+    <button id="btnPlay" class="primary" title="播放／暫停">▶ 播放</button>
+    <button id="btnNext" title="切到下一首">切歌 ›|</button>
+    <span class="sep"></span>
+    <label class="vol"><span>音量</span><input id="vol" type="range" min="0" max="100" value="85"><b id="volNum">85</b></label>
+    <span class="sep"></span>
+    <span class="segp">
+      <button id="btnOriginal">原唱</button>
+      <button id="btnAccompany">伴唱</button>
+    </span>
   </div>
   <div id="toast"></div>
   <div id="startOverlay"><button id="startBtn">▶ 按一下開始</button>
@@ -70,6 +103,28 @@ let lastPlaying = false;
 let lastRestart = null;
 let lastPos = 0;
 let hideTimer = null;
+let phoneUrl = '';
+
+/** 問伺服器「你是誰」，把這台播放端的 IP 與手機點歌網址印在畫面上。 */
+async function loadServerInfo() {
+  try {
+    const res = await fetch('/api/v1/server', { cache: 'no-store' });
+    const info = await res.json();
+    if (!info || !info.ok) return;
+    const idleText = document.querySelector('#idle p');
+    if (!info.address) {
+      // 拿不到區網 IP 時不要顯示 localhost —— 手機連不到，等於騙人
+      phoneUrl = '';
+      document.getElementById('addr').textContent = '這台播放端沒有區網 IP，手機連不上（請檢查網路）';
+      if (idleText && !currentId) idleText.textContent = '等歌中… 但這台電腦沒有區網 IP，手機無法點歌';
+      return;
+    }
+    phoneUrl = info.phoneUrl || `http://${info.address}:${info.port}/`;
+    document.getElementById('addr').textContent =
+      `這台播放端 ${info.host} · ${info.address}:${info.port}　→　手機連 ${phoneUrl}`;
+    if (idleText && !currentId) idleText.textContent = `等歌中… 手機連 ${phoneUrl} 點歌`;
+  } catch (_) { /* 舊版伺服器沒有這支 API，維持預設文字 */ }
+}
 
 function toast(text) {
   toastEl.textContent = text;
@@ -89,11 +144,87 @@ async function getState() {
   return res.json();
 }
 
+// ── 播放控制列（原生播放器 mpv/VLC 沒有自己的畫面，全靠這排按鈕）────────
+const barState = { playing: false, volume: 85, vocalMode: 'accompany', dragging: false };
+
+async function apiCall(path, method, body) {
+  try {
+    const res = await fetch(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+    });
+    return await res.json();
+  } catch (_) {
+    return { ok: false };
+  }
+}
+
+const btnPlay = document.getElementById('btnPlay');
+const btnReplay = document.getElementById('btnReplay');
+const btnNext = document.getElementById('btnNext');
+const btnOriginal = document.getElementById('btnOriginal');
+const btnAccompany = document.getElementById('btnAccompany');
+const volInput = document.getElementById('vol');
+const volNum = document.getElementById('volNum');
+
+async function doAction(action) {
+  const data = await apiCall('/api/v1/player/actions', 'POST', { action });
+  if (data && data.ok) tick();
+}
+
+btnPlay.addEventListener('click', () => doAction(barState.playing ? 'pause' : 'resume'));
+btnReplay.addEventListener('click', () => doAction('prev'));
+btnNext.addEventListener('click', () => doAction('next'));
+
+async function setVocal(mode) {
+  const data = await apiCall('/api/v1/player/audio', 'PATCH', { vocalMode: mode });
+  if (data && data.ok) toast(mode === 'original' ? '原唱' : '伴唱');
+  tick();
+}
+btnOriginal.addEventListener('click', () => setVocal('original'));
+btnAccompany.addEventListener('click', () => setVocal('accompany'));
+
+let volumeTimer = null;
+function pushVolume(value) {
+  clearTimeout(volumeTimer);
+  volumeTimer = setTimeout(() => {
+    apiCall('/api/v1/player/audio', 'PATCH', { musicVolume: value });
+  }, 120);
+}
+volInput.addEventListener('input', (event) => {
+  const value = Number(event.target.value);
+  barState.dragging = true;
+  volNum.textContent = value;
+  pushVolume(value);
+});
+volInput.addEventListener('change', () => { barState.dragging = false; });
+volInput.addEventListener('blur', () => { barState.dragging = false; });
+
+/** 把伺服器狀態反映到控制列。 */
+function syncBar(state) {
+  barState.playing = !!state.playing;
+  barState.vocalMode = state.vocalMode || 'accompany';
+  btnPlay.textContent = barState.playing ? 'Ⅱ 暫停' : '▶ 播放';
+  btnOriginal.classList.toggle('on', barState.vocalMode === 'original');
+  btnAccompany.classList.toggle('on', barState.vocalMode === 'accompany');
+  if (typeof state.musicVolume === 'number') {
+    barState.volume = state.musicVolume;
+    if (!barState.dragging) {
+      volInput.value = String(state.musicVolume);
+      volNum.textContent = String(state.musicVolume);
+    }
+  }
+}
+
 async function tick() {
   try {
     const s = await getState();
     const cur = s.current || null;
-    // 重唱：伺服器把 restartToken +1，這裡把影片拉回 0
+
+    // 重唱：伺服器把 restartToken +1，這裡把影片拉回 0。
+    // 必須放在下面的 early-return 之前，否則空佇列時根本執行不到。
     if (s.restartToken !== undefined && s.restartToken !== lastRestart) {
       if (lastRestart !== null) {
         try { video.currentTime = 0; } catch (_) {}
@@ -104,6 +235,7 @@ async function tick() {
 
     const nativeMode = s.mode && s.mode !== 'browser';
     document.getElementById('qcount').textContent = s.queueSize ?? 0;
+    syncBar(s);
 
     if (nativeMode) {
       // 原生播放（mpv / VLC）：瀏覽器只當狀態看板，不播影片
@@ -119,7 +251,7 @@ async function tick() {
           .filter(Boolean).join('　·　');
       } else {
         h1.textContent = '麦动 KTV';
-        p.textContent = `等歌中… 用手機點歌（原生播放：${s.mode.toUpperCase()}）`;
+        p.textContent = `等歌中… 手機連 ${phoneUrl || '（未取得區網 IP）'} 點歌（原生播放：${s.mode.toUpperCase()}）`;
       }
       document.getElementById('title').textContent = cur ? cur.title : '';
       document.getElementById('singer').textContent = cur ? [cur.singer, s.playing ? '播放中' : '已暫停'].filter(Boolean).join(' · ') : '';
@@ -131,6 +263,8 @@ async function tick() {
       if (currentId) { video.removeAttribute('src'); video.load(); currentId = null; }
       idle.style.display = 'block';
       video.style.display = 'none';
+      const idleText = idle.querySelector('p');
+      if (idleText && phoneUrl) idleText.textContent = `等歌中… 手機連 ${phoneUrl} 點歌`;
       return;
     }
 
@@ -214,6 +348,8 @@ setInterval(() => {
     new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' });
 }, 1000);
 
+loadServerInfo();
+setInterval(loadServerInfo, 30000);
 tick();
 setInterval(tick, 1000);
 </script>
