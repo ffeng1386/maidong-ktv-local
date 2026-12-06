@@ -422,10 +422,57 @@ $("#cloudCats")?.addEventListener("click", (event) => {
   loadCloudSingers(button.dataset.area || "", button.dataset.type || "", button.dataset.label || "", 1);
 });
 $("#cloudList")?.addEventListener("click", (event) => {
+  const orderButton = event.target.closest(".cloud-order");
+  if (orderButton) { orderCloudSong(orderButton); return; }
   const row = event.target.closest(".cloud-singer");
   if (!row) return;
   loadCloudSongs(row.dataset.singerId, row.dataset.singerName, 1);
 });
+const pendingCloudOrders = new Map();   // songId -> jobId
+
+async function pollCloudJobs() {
+  if (!pendingCloudOrders.size) return;
+  try {
+    const data = await api("/api/v1/cloud/jobs");
+    for (const job of data.jobs || []) {
+      if (!pendingCloudOrders.has(job.songId)) continue;
+      const button = [...document.querySelectorAll(".cloud-order")]
+        .find((item) => item.dataset.songId === job.songId);
+      if (job.status === "done") {
+        pendingCloudOrders.delete(job.songId);
+        if (button) { button.textContent = "已点"; button.disabled = true; }
+        toast(`${job.title} 已加入歌单`);
+        refresh();
+      } else if (job.status === "failed") {
+        pendingCloudOrders.delete(job.songId);
+        if (button) { button.textContent = "重试"; button.disabled = false; }
+        toast(`下载失败：${job.error || "未知错误"}`);
+      } else if (button) {
+        button.textContent = job.progress ? `${job.progress}%` : "下载中";
+      }
+    }
+  } catch (_) { /* 忽略，下一輪再試 */ }
+  window.setTimeout(pollCloudJobs, 1500);
+}
+
+async function orderCloudSong(button) {
+  const songId = button.dataset.songId;
+  if (!songId || pendingCloudOrders.has(songId)) return;
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    const data = await api(`/api/v1/cloud/songs/${encodeURIComponent(songId)}/order`, { method: "POST" });
+    if (!data.ok) throw new Error(data.error || "下单失败");
+    pendingCloudOrders.set(songId, data.job?.id || "job");
+    button.textContent = "下载中";
+    toast("开始下载，抓好会自动加入歌单");
+    pollCloudJobs();
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = "点歌";
+    toast(error.message);
+  }
+}
 $("#cloudSort")?.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-sort]");
   if (!button) return;
@@ -450,7 +497,7 @@ async function loadCloudSongs(singerId, name, page = 1) {
       `<div class="song cloud-song-row">
         <div class="song-index">♪</div>
         <div class="info"><b>${escapeHtml(s.name)}</b><p>${escapeHtml(s.singer_names || name)}${s.lang ? " · " + escapeHtml(s.lang) : ""}</p></div>
-        <span class="cloud-tag">${escapeHtml(s.tid || "")}</span>
+        <button class="order cloud-order" data-song-id="${escapeHtml(s.id)}" data-song-title="${escapeHtml(s.name)}">点歌</button>
       </div>`).join("") || '<p class="cloud-empty">这位歌手在云端没有歌曲</p>';
   } catch (error) { toast(error.message); }
 }
@@ -536,6 +583,7 @@ window.setInterval(() => {
 refresh();
 loadHot(1);
 loadPlayerInfo();
+
 
 
 

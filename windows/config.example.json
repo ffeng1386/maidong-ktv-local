@@ -18,5 +18,6 @@
   "vlcFullscreen": true,
   "audioTrackOriginal": 1,
   "audioTrackAccompany": 2,
-  "dataDir": "data"
+  "dataDir": "data",
+  "cloudDownloadDir": "songs"
 }

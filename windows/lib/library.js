@@ -13,8 +13,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const AUDIO_EXT = new Set(['.mp4', '.mkv', '.avi', '.mp3', '.flac', '.wav', '.mov', '.m4v']);
-const VIDEO_EXT = new Set(['.mp4', '.mkv', '.avi', '.mov', '.m4v']);
+const AUDIO_EXT = new Set(['.mp4', '.mkv', '.avi', '.mp3', '.flac', '.wav', '.mov', '.m4v', '.ts']);
+const VIDEO_EXT = new Set(['.mp4', '.mkv', '.avi', '.mov', '.m4v', '.ts']);
 
 /** 只出現在檔名當「版本標記」、不該進歌名的詞（比對時一律轉小寫）。 */
 const NOISE_TOKENS = new Set([
@@ -298,3 +298,4 @@ class Library {
 }
 
 module.exports = { Library, loadT2S, toSimplified, looseIncludes, parseName, analyzeName, isInside };
+

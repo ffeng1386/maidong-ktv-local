@@ -120,10 +120,25 @@ function phoneAddress() {
 
 // ── 曲庫 ────────────────────────────────────────────────────────────────
 const t2s = loadT2S(path.join(ROOT, 'lib', 'zh_tw2s.txt'));
-const library = new Library(CONFIG.libraryRoots.concat(CONFIG.extraRoots || []), t2s);
 
 // 雲端曲庫（data\muse.db）：沒有這個檔案就整個功能隱藏，不影響本機播放。
 const cloud = new CloudLibrary({ dbPath: path.join(DATA_DIR, 'muse.db'), cacheDir: path.join(DATA_DIR, 'cloud-song') });
+
+// 雲端下載回來的歌放在這個資料夾（預設程式資料夾下的 songs\），並自動加進曲庫根目錄，
+// 使用者在 config 裡設定的其他位置不受影響。
+const CLOUD_DOWNLOAD_DIR = path.resolve(ROOT, CONFIG.cloudDownloadDir || 'songs');
+const libraryRoots = CONFIG.libraryRoots.concat(CONFIG.extraRoots || []);
+if (cloud.available && !libraryRoots.includes(CLOUD_DOWNLOAD_DIR)) {
+  try {
+    fs.mkdirSync(CLOUD_DOWNLOAD_DIR, { recursive: true });
+    libraryRoots.push(CLOUD_DOWNLOAD_DIR);
+    console.log(`[cloud] downloads -> ${CLOUD_DOWNLOAD_DIR}`);
+  } catch (error) {
+    console.error('[cloud] cannot create download dir:', error.message);
+  }
+}
+const library = new Library(libraryRoots, t2s);
+
 if (cloud.available) {
   console.log('[cloud] muse.db found, cloud library enabled');
   // 歌手歌曲數統計要掃 78 萬筆關聯（約 20 秒），沒檔案就在背景跑一次，跑完存檔重用
@@ -605,6 +620,70 @@ async function applyAudioMode(song) {
   await engine.setAudioTrack(target).catch(() => {});
 }
 
+/**
+ * 把一首本機曲庫的歌加進已點清單（點歌 / 雲端下載完成後共用）。
+ * 回傳 queueSize（不含正在播的那首）。
+ */
+async function enqueueSong(song) {
+  const idle = !state.randomId && !state.playing && state.queue.length === 0;
+  if (!state.queue.some((s) => s.id === song.id)) state.queue.push(publicSong(song));
+  if (state.randomId) {
+    // 點歌打斷公放中的隨機歌：直接切到已點的那首
+    state.randomId = null;
+    state.position = 0;
+    await startCurrent();
+  } else if (idle) {
+    await startCurrent();
+  }
+  saveState();
+  return state.randomId ? state.queue.length : Math.max(state.queue.length - 1, 0);
+}
+
+// ── 雲端歌曲下載（取址 → 下載 → 解密 → 存進 songs\ → 進佇列）─────────────
+const cloudJobs = new Map();
+let cloudJobSeq = 0;
+
+function startCloudOrder(song) {
+  const id = `j${++cloudJobSeq}`;
+  const job = {
+    id, songId: song.id, title: song.name, singer: song.singer_names || '',
+    status: 'downloading', progress: 0, startedAt: Date.now(),
+  };
+  cloudJobs.set(id, job);
+  // 只留最近 20 筆
+  while (cloudJobs.size > 20) cloudJobs.delete(cloudJobs.keys().next().value);
+
+  (async () => {
+    try {
+      const cached = await cloud.ensurePlayable(song, {
+        onProgress: (pct, phase) => { job.progress = Number(pct) || 0; if (phase) job.phase = phase; },
+      });
+      const ext = path.extname(cached.path) || '.ts';
+      const base = `${song.singer_names || '未知歌手'} - ${song.name}`
+        .replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 120);
+      const dest = path.join(CLOUD_DOWNLOAD_DIR, base + ext);
+      fs.copyFileSync(cached.path, dest);
+      library.scan();
+      const rel = path.relative(CLOUD_DOWNLOAD_DIR, dest).split(path.sep).join('/');
+      const local = library.get('local:' + rel);
+      if (!local) throw new Error('downloaded file not indexed');
+      job.progress = 100;
+      job.queueSize = await enqueueSong(local);
+      job.status = 'done';
+      job.file = rel;
+      console.log(`[cloud] ordered ${base}${ext}`);
+    } catch (error) {
+      job.status = 'failed';
+      job.error = error.message;
+      console.error('[cloud] order failed:', error.message);
+    } finally {
+      job.finishedAt = Date.now();
+    }
+  })();
+
+  return job;
+}
+
 // ── HTTP ────────────────────────────────────────────────────────────────
 function json(res, data, status = 200) {
   const body = JSON.stringify(data);
@@ -778,6 +857,20 @@ async function handleApi(req, res, url) {
     }
   }
 
+  // 雲端歌曲點歌：背景取址→下載→解密→存進 songs\→進佇列
+  const cloudOrderMatch = pathname.match(/^\/api\/v1\/cloud\/songs\/([^/]+)\/order$/);
+  if (cloudOrderMatch && req.method === 'POST') {
+    if (!cloud.available) return json(res, { ok: false, error: 'cloud library not available' }, 404);
+    const song = cloud.getSongById(decodeURIComponent(cloudOrderMatch[1]));
+    if (!song) return json(res, { ok: false, error: 'song not found' }, 404);
+    const job = startCloudOrder(song);
+    return json(res, { ok: true, job });
+  }
+
+  if (pathname === '/api/v1/cloud/jobs' && req.method === 'GET') {
+    return json(res, { ok: true, jobs: [...cloudJobs.values()] });
+  }
+
   if (pathname === '/api/v1/songs' && req.method === 'GET') {
     const keyword = q.get('q') || '';
     const page = Math.max(parseInt(q.get('page') || '1', 10), 1);
@@ -813,18 +906,8 @@ async function handleApi(req, res, url) {
       const body = await readBody(req);
       const song = library.get(body.songId);
       if (!song) return json(res, { ok: false, error: 'song not found' }, 404);
-      const idle = !state.randomId && !state.playing && state.queue.length === 0;
-      if (!state.queue.some((s) => s.id === song.id)) state.queue.push(publicSong(song));
-      if (state.randomId) {
-        // 點歌打斷公放中的隨機歌：直接切到已點的那首
-        state.randomId = null;
-        state.position = 0;
-        await startCurrent();
-      } else if (idle) {
-        await startCurrent();
-      }
-      saveState();
-      return json(res, { ok: true, queueSize: state.randomId ? state.queue.length : Math.max(state.queue.length - 1, 0) });
+      const queueSize = await enqueueSong(song);
+      return json(res, { ok: true, queueSize });
     }
   }
 
@@ -1053,6 +1136,8 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
+
 
 
 
