@@ -90,7 +90,11 @@ class MpvPlayer {
     let lastError = null;
     while (Date.now() < deadline) {
       if (!this.proc) {
-        throw new Error(`mpv exited right after start${this.lastExit ? ` (code ${this.lastExit.code})` : ''}`);
+        const code = this.lastExit ? this.lastExit.code : null;
+        // 0xC0000135 = STATUS_DLL_NOT_FOUND：mpv 缺少相依的 DLL（常見是 d3dcompiler_*.dll）
+        const missingDll = code === -1073741515 || code === 3221225781;
+        throw new Error(`mpv exited right after start${code !== null ? ` (code ${code})` : ''}`
+          + (missingDll ? ' — missing DLL (0xC0000135), check mpv\\*.dll' : ''));
       }
       if (this.#pipeExists()) {
         try {
