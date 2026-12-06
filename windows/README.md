@@ -298,10 +298,12 @@ windows/
 ├─ screen-size.ps1      # 問 Windows 主螢幕工作區與 DPI
 ├─ server.js            # HTTP 服務：靜態頁 + API + 影片串流(Range) + 播放編排
 ├─ config.example.json  # 設定範本（首次啟動複製成 config.json）
+├─ cloud-cli.js         # 雲端曲庫 CLI（sync / stat / search / singer / hot / fetch）
 ├─ lib/
 │  ├─ library.js        # 本地曲庫：掃描、檔名解析、繁簡搜尋、路徑邊界檢查
 │  ├─ player-mpv.js     # mpv（JSON IPC over named pipe）
 │  ├─ player-vlc.js     # VLC（每首歌一個行程 + 內建 HTTP 介面）
+│  ├─ cloud.js          # 雲端曲庫：muse.db 同步 / 取址 / TS 解密
 │  └─ zh_tw2s.txt       # OpenCC 繁→簡單字表
 ├─ public/
 │  ├─ mobile/           # 手機點歌頁（與 Android 版同一份）
@@ -319,9 +321,42 @@ windows/
 - 例外（保留中文當資料用）：lib/library.js 的檔名比對詞表、language 標籤、
   qualizer.preset 的預設名稱 —— 這些是跟手機頁共用的協議值。
 
-## 十二、目前限制
+## 十二、雲端曲庫（實驗性，已在 Windows 實測）
 
-- **只支援本地歌曲**：雲端曲庫（`muse.db`）與線上取址尚未搬到 Windows
+`lib/cloud.js` 是 Android 版那條鏈的完整複刻，每個環節都跑通過：
+
+| 環節 | 做法 | 實測 |
+|---|---|---|
+| 曲庫同步 | `mconn.cherryonline.cn` login（RSA 加密 `device_id`）→ `sqlite/sync` → 簽名 URL | 200 / `authorized:true`，**440MB** gz |
+| 曲庫安裝 | md5 校驗 → gunzip → `data\muse.db` | **1,036MB**，711,270 首歌 / 138,647 位歌手 |
+| 查詢 | Node 內建 `node:sqlite`（不需要任何原生模組） | 中文 LIKE ~0.9s（71 萬行）、拼音 GLOB **2ms**、歌手兩段式 0.1s |
+| 取址 | `GET {host}/i.php` 換 token → `GET {host}/music/do.php` 換網址，`sign=md5(參數+KEY)` | ~1.2s，回單一 `.ts`（`video/MP2T`） |
+| 解密 | 512-byte header + 分段 **AES-256-ECB**（`THUNDERCRYP3` / `HHC…`） | 18.8–45.9MB，TS 同步字 100% 命中，PMT = H.264 + MP3 |
+
+先 `cd windows`，再用附帶的 CLI 驗證：
+
+```
+runtime\node.exe cloud-cli.js sync             # 下載/更新曲庫（440MB → 1GB）
+runtime\node.exe cloud-cli.js stat
+runtime\node.exe cloud-cli.js search 告白气球
+runtime\node.exe cloud-cli.js singer 周杰伦
+runtime\node.exe cloud-cli.js hot
+runtime\node.exe cloud-cli.js fetch 7338267    # 取址→下載→解密，成品在 data\cloud-song\
+```
+
+注意事項：
+
+- 曲庫**只存簡體**，繁中要先過 OpenCC（`lib/zh_tw2s.txt`），否則查不到。
+- 每首歌 20–45MB，解密後留在 `data\cloud-song\`，重播不再下載。
+- 授權門控在服務端（`device_id`），這裡只是複刻 App 的請求協議。
+- key 與 `device_id` 來自上游公開 repo 的 `ktv_api.js` / `MuseDbSync.kt`；自行分發前請確認授權範圍。
+- ⚠️ **還沒接進手機點歌頁與佇列** —— 目前只能透過 CLI 驗證，UI 接線是下一步。
+
+---
+
+## 十三、目前限制
+
+- **雲端曲庫還沒接進 UI**：取址／解密已有（見第十二節），但手機點歌頁不會列雲端歌曲、佇列也不會自動抓
 - 麥克風混音、硬體等化器屬電視盒端功能；Windows 版用系統音量
 - 瀏覽器模式不能切原唱／伴唱
 - 狀態列是瀏覽器視窗，第一次啟動會多花 1～2 秒

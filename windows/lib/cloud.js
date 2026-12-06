@@ -118,36 +118,36 @@ class CloudLibrary {
 
   /** 登入 → sync → 下載 gz → 驗 md5 → 解壓 → 安裝。回傳新版本號。 */
   async sync({ onProgress = () => {} } = {}) {
-    onProgress(0, '登入曲庫服務');
+    onProgress(0, 'login');
     const cookie = await this.#login();
-    if (!cookie) throw new Error('登入曲庫服務失敗');
+    if (!cookie) throw new Error('library login failed');
 
-    onProgress(2, '查詢最新曲庫');
+    onProgress(2, 'check latest');
     const file = await this.#syncFile(cookie);
-    if (!file) throw new Error('曲庫同步失敗（無可用檔案）');
+    if (!file) throw new Error('library sync returned no files');
 
     const dir = path.dirname(this.dbPath);
     fs.mkdirSync(dir, { recursive: true });
     const gzPath = this.dbPath + '.gz.download';
     const tmpPath = this.dbPath + '.download';
 
-    onProgress(5, `下載曲庫 ${file.version}`);
+    onProgress(5, `download ${file.version}`);
     await this.#download(file.url, gzPath, (pct) => onProgress(5 + Math.round(pct * 0.75), null));
 
     if (file.md5) {
-      onProgress(82, '校驗曲庫');
+      onProgress(82, 'verify');
       const actual = await this.#md5File(gzPath);
       if (actual.toLowerCase() !== file.md5.toLowerCase()) {
         fs.rmSync(gzPath, { force: true });
-        throw new Error(`曲庫校驗失敗 (${actual} != ${file.md5})`);
+        throw new Error(`library md5 mismatch (${actual} != ${file.md5})`);
       }
     }
 
-    onProgress(85, '解壓曲庫');
+    onProgress(85, 'extract');
     await this.#gunzip(gzPath, tmpPath);
     fs.rmSync(gzPath, { force: true });
 
-    onProgress(97, '安裝曲庫');
+    onProgress(97, 'install');
     this.close();
     const backup = this.dbPath + '.backup';
     fs.rmSync(backup, { force: true });
@@ -155,7 +155,7 @@ class CloudLibrary {
     fs.renameSync(tmpPath, this.dbPath);
     fs.rmSync(backup, { force: true });
     fs.writeFileSync(this.dbPath + '.version', file.version);
-    onProgress(100, '曲庫就緒');
+    onProgress(100, 'ready');
     return file.version;
   }
 
@@ -238,7 +238,7 @@ class CloudLibrary {
 
   /** 回傳可直接播放的 URL（單一 .ts）。 */
   async resolveUrl(musicno, { resolution = '720', h265 = false } = {}) {
-    if (!musicno) throw new Error('缺少 musicno');
+    if (!musicno) throw new Error('missing musicno');
     let lastError = null;
     for (const host of this.hostOrder.slice()) {
       try {
@@ -260,7 +260,7 @@ class CloudLibrary {
       // 失敗的源沉底
       this.hostOrder = [...this.hostOrder.filter((h) => h !== host), host];
     }
-    throw lastError || new Error('所有源都取址失敗');
+    throw lastError || new Error('all sources failed');
   }
 
   // ── 下載 + 解密 ────────────────────────────────────────
@@ -270,7 +270,7 @@ class CloudLibrary {
    */
   async ensurePlayable(song, { onProgress = () => {} } = {}) {
     const musicno = CloudLibrary.musicNo(song);
-    if (!musicno) throw new Error('這首歌沒有 musicno');
+    if (!musicno) throw new Error('song has no musicno');
     const target = path.join(this.cacheDir, `${musicno}.ts`);
     const meta = `${target}.json`;
     if (fs.existsSync(target) && fs.existsSync(meta)) return { path: target, cached: true };
@@ -280,10 +280,10 @@ class CloudLibrary {
       fs.mkdirSync(this.cacheDir, { recursive: true });
       const url = await this.resolveUrl(musicno);
       const raw = `${target}.download`;
-      onProgress(0, '下載歌曲');
+      onProgress(0, 'download');
       await this.#download(url, raw, (pct) => onProgress(Math.round(pct * 0.9), null));
       if (decryptNeeded(raw)) {
-        onProgress(93, '解密音軌');
+        onProgress(93, 'decrypt');
         const out = `${target}.plain`;
         decryptFile(raw, out);
         fs.rmSync(raw, { force: true });
@@ -291,7 +291,7 @@ class CloudLibrary {
       } else {
         fs.renameSync(raw, target);
       }
-      onProgress(100, '完成');
+      onProgress(100, 'done');
       fs.writeFileSync(meta, JSON.stringify({ musicno, at: Date.now(), size: fs.statSync(target).size }));
       return { path: target, cached: false };
     })().finally(() => this.inflight.delete(musicno));
@@ -340,7 +340,7 @@ class CloudLibrary {
 
   async #download(url, dest, onProgress) {
     const res = await fetch(url, { headers: { 'User-Agent': 'MaidongKTV/1.2', Accept: '*/*' } });
-    if (!res.ok) throw new Error(`下載失敗 HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`download failed HTTP ${res.status}`);
     const total = Number(res.headers.get('content-length') || 0);
     let read = 0, lastPct = -1;
     const fd = fs.openSync(dest, 'w');
@@ -410,15 +410,15 @@ function decryptFile(inputFile, outPath) {
   const table = signature === 'THUNDERCRYP3' ? THUNDER_KEYS
     : signature === 'HHCMUSECRYP1' ? HHC1_KEYS
       : signature === 'HHCMUSECRYP2' ? HHC2_KEYS : null;
-  if (!table) { fs.closeSync(fd); throw new Error(`未知的加密簽名: ${signature}`); }
+  if (!table) { fs.closeSync(fd); throw new Error(`unknown encryption signature: ${signature}`); }
 
   const key = Buffer.from(table[header[53] & 0x0f], 'hex');
   const segmentSize = header[452] * 1024;
   const mode = header[453];
   const interval = header[454];
   const firstEncrypted = header[457];
-  if (!segmentSize) { fs.closeSync(fd); throw new Error('segment size 無效'); }
-  if (mode !== 0) { fs.closeSync(fd); throw new Error(`不支援的加密模式 ${mode}`); }
+  if (!segmentSize) { fs.closeSync(fd); throw new Error('invalid segment size'); }
+  if (mode !== 0) { fs.closeSync(fd); throw new Error(`unsupported encryption mode ${mode}`); }
 
   const total = fs.statSync(inputFile).size - 512;
   const out = fs.openSync(outPath, 'w');
