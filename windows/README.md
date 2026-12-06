@@ -315,8 +315,26 @@ HTTP 介面（`127.0.0.1:8099`）。兩者都包成同一個介面，上層邏�
 | 現象 | 原因 / 處理 |
 |---|---|
 | 手機連不上、電腦可以 | 手機跟電腦不同網段；或路由器開「AP 隔離／訪客網路」。狀態列上的 IP 必須是手機打得開的那個 |
+| 手機連不上（同網段也一樣） | **Windows 防火牆擋住 node.exe** —— 見下方說明，先跑 `allow-firewall.ps1` |
 | 狀態列顯示「未取得區網 IP」 | 這台電腦沒拿到 DHCP；或 `publicHost` 設錯 |
 | 8765 被佔用 | 舊的播放端還開著；`netstat -ano \| findstr :8765` 找 PID 後關掉 |
+
+### 手機連不上：Windows 防火牆
+
+Windows 的允許規則是**綁執行檔路徑**的。用安裝版 Node.js 時安裝程式會自動建好規則
+（`C:\Program Files\nodejs\node.exe` → Node.js JavaScript Runtime，TCP/UDP Allow）；
+但換成內附的 `runtime\node.exe` 就等於一個新程式，**沒有規則 → 內網連線被擋**，
+而本機 `http://localhost:8765` 照樣能開，很容易誤判成「程式沒問題」。
+
+兩條路：
+1. 這台電腦有裝 Node.js → `start.bat` 會**優先使用系統的 node**（安裝時已有規則），
+   只有找不到系統 node 時才退回內附的 `runtime\node.exe`
+2. 用內附 node（或想一勞永逸）→ 用**系統管理員**執行 `allow-firewall.ps1`
+   （新增「TCP 8765 允許連入」，用連接埠而不是程式路徑，以後換 node 也不用重加）
+
+> 也可以手動確認：`reg query "HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"` 裡
+> 搜 `node.exe`，看得到哪個路徑就有規則
+
 | mpv 一閃就退 | 抓到 `v3` 版本了，換 baseline build（見第一節） |
 | mpv 起來很慢 | 低階 CPU 冷啟動 100MB+ 的 mpv 要十幾秒，程式最多等 30 秒 |
 | 狀態列被遮住 / 有白框 | 狀態列會強制置頂並關掉 Win11 圓角與邊框；若被其他置頂程式蓋住，先關掉那個程式 |
@@ -402,6 +420,7 @@ runtime\node.exe cloud-cli.js fetch 7338267    # 取址→下載→解密，成�
 - 瀏覽器模式不能切原唱／伴唱
 - 狀態列是瀏覽器視窗，第一次啟動會多花 1～2 秒
 - 沒有帳號驗證，請只在內網使用
+
 
 
 

@@ -10,11 +10,11 @@ echo ============================================
 echo Folder: %~dp0
 echo.
 
-rem 優先用資料夾內附的 node（免安裝版），再找系統的，都沒有就自動安裝
+rem 先用系統的 node（防火牆允許規則是綁執行檔路徑的，換成內附的 runtime\node.exe 等於新程式，內網會被擋）
 set "NODE="
-if exist "%~dp0runtime\node.exe" set "NODE=%~dp0runtime\node.exe"
+for /f "delims=" %%I in ('where node 2^>nul') do if not defined NODE set "NODE=%%I"
 if not defined NODE (
-  for /f "delims=" %%I in ('where node 2^>nul') do if not defined NODE set "NODE=%%I"
+  if exist "%~dp0runtime\node.exe" set "NODE=%~dp0runtime\node.exe"
 )
 if not defined NODE (
   echo [INFO] node.exe not found - trying to install it automatically...

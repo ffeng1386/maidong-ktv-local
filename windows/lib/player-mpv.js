@@ -64,6 +64,7 @@ class MpvPlayer {
       '--no-osd-bar',
       '--sub-auto=no',
       '--ontop',
+      '--no-auto-window-resize',   // 不要在載入影片時自己改視窗大小（會蓋掉 control-bar.ps1 擺好的位置）
       '--volume=85',
       `--input-ipc-server=${this.pipe}`,
     ];
@@ -255,6 +256,7 @@ class MpvPlayer {
 }
 
 module.exports = { MpvPlayer };
+
 
 
 
