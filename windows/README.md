@@ -14,14 +14,14 @@
 | 項目 | 需求 |
 |---|---|
 | 作業系統 | **Windows 10 1809（2018-10）以上／Windows 11**，**x64** |
-| Node.js | **已內附** `runtime\node.exe`（Node 24），不用另外裝；真的缺了 `start.bat` 會自動安裝 |
+| Node.js | **22 以上，需事先安裝**（官方安裝程式 <https://nodejs.org/> ，裝 LTS 版即可）。沒裝的話 `start.bat` 會提示並開啟官網下載頁 |
 | 播放器 | mpv（建議）／ VLC（備援）／ 都不用（瀏覽器播放） |
 | 螢幕 | 建議 1920×1080；其他解析度會自動換算 |
 
 ### ⚠️ 平台限制
 
 - **只支援 x64**：內附的 `node.exe` 與 `mpv.exe` 都是 x64。ARM64 的 Windows 要自己換成
-  arm64 版（`runtime\node.exe`、`mpv\mpv.exe` 換掉即可，程式本身不用改）；x86 32 位元不支援。
+  另外找 arm64 版（`mpv\mpv.exe` 換掉、裝 arm64 版 Node.js 即可，程式本身不用改）；x86 32 位元不支援。
 - **Windows 10 可用**，只有兩處降級（都不影響功能）：
   - Win11 才有的 DWM 圓角／邊框色（`DwmSetWindowAttribute` 33/34）會被忽略 ——
     本來就沒依賴它，狀態列下面那條亮邊是靠「影片視窗置頂」蓋掉的
@@ -61,7 +61,7 @@ tar -xf mpv-x86_64-20261204-git-*.7z -C windows\mpv
    - 不設定的話，預設是**程式資料夾下的 `songs\`**，不存在會自動建立，直接把歌丟進去即可
 2. 雙擊 **`start.bat`**
 3. 它會：
-   - 找 `runtime\node.exe`（免安裝）或系統的 `node`
+    - 找系統安裝的 `node`（PATH 裡）
    - 在**同一個視窗**啟動後端（關掉視窗 = 停止播放端）
    - 呼叫 `launch.ps1`：等後端就緒後，依播放模式開對應的視窗
      - **mpv / VLC 模式** → 螢幕頂部開一條狀態列（`control-bar.ps1`）
@@ -323,13 +323,13 @@ HTTP 介面（`127.0.0.1:8099`）。兩者都包成同一個介面，上層邏�
 
 Windows 的允許規則是**綁執行檔路徑**的。用安裝版 Node.js 時安裝程式會自動建好規則
 （`C:\Program Files\nodejs\node.exe` → Node.js JavaScript Runtime，TCP/UDP Allow）；
-但換成內附的 `runtime\node.exe` 就等於一個新程式，**沒有規則 → 內網連線被擋**，
+若臨時換成別的 node.exe（例如免安裝版），就等於一個新程式，**沒有規則 → 內網連線被擋**，
 而本機 `http://localhost:8765` 照樣能開，很容易誤判成「程式沒問題」。
 
 兩條路：
-1. 這台電腦有裝 Node.js → `start.bat` 會**優先使用系統的 node**（安裝時已有規則），
-   只有找不到系統 node 時才退回內附的 `runtime\node.exe`
-2. 用內附 node（或想一勞永逸）→ 用**系統管理員**執行 `allow-firewall.ps1`
+1. 用**系統安裝的 Node.js**（安裝程式已建好規則），`start.bat` 直接用它
+   （所以本專案改成**只支援系統安裝的 Node.js**，不再內附 node.exe）
+2. 若用的是免安裝版 node（沒有規則）→ 用**系統管理員**執行 `allow-firewall.ps1`
    （新增「TCP 8765 允許連入」，用連接埠而不是程式路徑，以後換 node 也不用重加）
 
 > 也可以手動確認：`reg query "HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"` 裡
@@ -348,9 +348,7 @@ Windows 的允許規則是**綁執行檔路徑**的。用安裝版 Node.js 時�
 
 ```
 windows/
-├─ start.bat            # 啟動器（runtime\node.exe → launch.ps1 → 這裡跑後端）
-├─ install-node.ps1     # 找不到 node.exe 時自動安裝（winget → 官方免安裝 zip）
-├─ runtime\node.exe      # 內附的免安裝 Node（免安裝 Node.js）
+├─ start.bat            # 啟動器（檢查 node → launch.ps1 → 這裡跑後端）
 ├─ launch.ps1           # 等後端就緒，依播放模式開狀態列或全螢幕頁
 ├─ control-bar.ps1      # 把 /bar 開成「頂部、置頂、無邊框」的小視窗
 ├─ open-player.bat      # 瀏覽器模式用：Edge kiosk 開 /tv
@@ -395,12 +393,12 @@ windows/
 先 `cd windows`，再用附帶的 CLI 驗證：
 
 ```
-runtime\node.exe cloud-cli.js sync             # 下載/更新曲庫（440MB → 1GB）
-runtime\node.exe cloud-cli.js stat
-runtime\node.exe cloud-cli.js search 告白气球
-runtime\node.exe cloud-cli.js singer 周杰伦
-runtime\node.exe cloud-cli.js hot
-runtime\node.exe cloud-cli.js fetch 7338267    # 取址→下載→解密，成品在 data\cloud-song\
+node cloud-cli.js sync             # 下載/更新曲庫（440MB → 1GB）
+node cloud-cli.js stat
+node cloud-cli.js search 告白气球
+node cloud-cli.js singer 周杰伦
+node cloud-cli.js hot
+node cloud-cli.js fetch 7338267    # 取址→下載→解密，成品在 data\cloud-song\
 ```
 
 注意事項：
@@ -420,6 +418,7 @@ runtime\node.exe cloud-cli.js fetch 7338267    # 取址→下載→解密，成�
 - 瀏覽器模式不能切原唱／伴唱
 - 狀態列是瀏覽器視窗，第一次啟動會多花 1～2 秒
 - 沒有帳號驗證，請只在內網使用
+
 
 
 

@@ -10,20 +10,18 @@ echo ============================================
 echo Folder: %~dp0
 echo.
 
-rem 先用系統的 node（防火牆允許規則是綁執行檔路徑的，換成內附的 runtime\node.exe 等於新程式，內網會被擋）
+rem 需要系統安裝的 Node.js（官方安裝程式會一併建立防火牆規則）；沒有的話引導去官網下載
 set "NODE="
 for /f "delims=" %%I in ('where node 2^>nul') do if not defined NODE set "NODE=%%I"
 if not defined NODE (
-  if exist "%~dp0runtime\node.exe" set "NODE=%~dp0runtime\node.exe"
-)
-if not defined NODE (
-  echo [INFO] node.exe not found - trying to install it automatically...
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-node.ps1"
-  if exist "%~dp0runtime\node.exe" set "NODE=%~dp0runtime\node.exe"
-)
-if not defined NODE (
-  echo [ERROR] node.exe still missing. Install Node.js 22+: https://nodejs.org/
+  echo [ERROR] Node.js not found.
   echo.
+  echo   Download the LTS build from the official site and install it:
+  echo       https://nodejs.org/
+  echo.
+  echo   Then run start.bat again.
+  echo.
+  start "" https://nodejs.org/
   pause
   exit /b 1
 )

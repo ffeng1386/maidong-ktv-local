@@ -99,6 +99,12 @@ async function refresh() {
     $("#original").classList.toggle("active", data.vocalMode === "original");
     $("#accompany").classList.toggle("active", data.vocalMode !== "original");
     $("#nextSong").textContent = data.next?.title || "队列为空";
+    // 「已點」頁開著時，清單要跟著變動自動重載（否則只有切頁那一刻會載入一次）
+    const queueSignature = `${data.current?.id || ""}|${count}`;
+    if ($("#queue")?.classList.contains("active") && queueSignature !== uiState.queueSignature) {
+      uiState.queueSignature = queueSignature;
+      loadQueue();
+    }
     // 均衡器卡片默认收起: 收起时跳过 DOM 更新(避免每秒轮询重绘), 展开时再渲染一次。
     uiState.equalizer = data.equalizer;
     if (!$("#eqBody")?.classList.contains("hidden")) renderEqualizer(data.equalizer);
@@ -395,6 +401,12 @@ $("#eqCollapse")?.addEventListener("click", () => {
 document.addEventListener("visibilitychange", () => { uiState.visible = !document.hidden; if (uiState.visible) refresh(); });
 // 搜索进行中暂停状态轮询: 避免与设备端 1GB 曲库查询抢 I/O。
 window.setInterval(() => { if (uiState.visible && !uiState.busy) refresh(); }, 1000);
+// 「已點」頁開著時，每 3 秒也重抓一次清單（涵蓋置顶/重排這類不改變數量的操作）
+window.setInterval(() => {
+  if (!uiState.visible) return;
+  if ($("#queue")?.classList.contains("active")) loadQueue();
+}, 3000);
 refresh();
 loadHot(1);
 loadPlayerInfo();
+
