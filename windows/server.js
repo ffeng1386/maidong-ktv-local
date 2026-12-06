@@ -369,7 +369,8 @@ function pickRandomSong(avoidId = null) {
  * 只有「設定」會被記住；播放 session（已點清單、正在播的公放歌）每次啟動都從乾淨的狀態開始。
  * 這樣重開之後不會出現「上一輪的歌還掛在狀態列、但那首其實沒在播」的假象。
  */
-const PERSISTED_KEYS = ['musicVolume', 'micVolume', 'vocalMode', 'autoNext', 'equalizer', 'subtitleVisible'];
+// CC 不放進持久化：每次啟動都回到「關閉」，要開自己按 CC
+const PERSISTED_KEYS = ['musicVolume', 'micVolume', 'vocalMode', 'autoNext', 'equalizer'];
 
 function loadState() {
   state.queue = [];
@@ -1136,6 +1137,7 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
 
 
 
