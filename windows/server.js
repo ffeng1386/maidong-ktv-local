@@ -663,7 +663,15 @@ function startCloudOrder(song) {
       const base = `${song.singer_names || '未知歌手'} - ${song.name}`
         .replace(/[\\/:*?"<>|\r\n]/g, '_').slice(0, 120);
       const dest = path.join(CLOUD_DOWNLOAD_DIR, base + ext);
-      fs.copyFileSync(cached.path, dest);
+      // 優先用硬連結：快取與曲庫指向同一份資料，不會佔兩倍空間（同一個磁碟才行）。
+      // 跨磁碟或不支援硬連結時才退回複製。
+      if (!fs.existsSync(dest)) {
+        try {
+          fs.linkSync(cached.path, dest);
+        } catch (_) {
+          fs.copyFileSync(cached.path, dest);
+        }
+      }
       library.scan();
       const rel = path.relative(CLOUD_DOWNLOAD_DIR, dest).split(path.sep).join('/');
       const local = library.get('local:' + rel);
