@@ -62,6 +62,54 @@ function fmt(song) {
       cloud.hot({ limit: 10 }).forEach((r) => console.log('  ' + fmt(r)));
       break;
     }
+    case 'slim': {
+      // 瘦身：muse.db 的 988MB 裡有約 700MB 是 Muse App 建的複合索引，本專案一條都用不到。
+      // 砍掉用不到的表與索引、只留查詢真正需要的幾個，再 VACUUM 把空間還給檔案系統。
+      const { DatabaseSync } = require('node:sqlite');
+      const backup = DB_PATH + '.bak';
+      if (!fs.existsSync(backup)) {
+        console.log(`備份 ${backup} ...`);
+        fs.copyFileSync(DB_PATH, backup);
+      }
+      const before = fs.statSync(DB_PATH).size;
+      const db = new DatabaseSync(DB_PATH);
+
+      for (const table of ['albums', 'movies', 'playlists', 'playlist_songs', 'tag_groups', 'tag_relations']) {
+        try { db.exec(`DROP TABLE IF EXISTS "${table}"`); } catch (error) { console.warn(`  跳過 ${table}: ${error.message}`); }
+      }
+
+      const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").all();
+      console.log(`移除 ${indexes.length} 個既有索引...`);
+      for (const { name } of indexes) db.exec(`DROP INDEX IF EXISTS "${name}"`);
+
+      console.log('建立精簡索引...');
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_songs_name_trim ON songs(name_trim);
+        CREATE INDEX IF NOT EXISTS idx_songs_name_cap  ON songs(name_cap);
+        CREATE INDEX IF NOT EXISTS idx_songs_name_full ON songs(name_full);
+        CREATE INDEX IF NOT EXISTS idx_songs_filename  ON songs(filename);
+        CREATE INDEX IF NOT EXISTS idx_songs_tid       ON songs(tid);
+        CREATE INDEX IF NOT EXISTS idx_songs_rec       ON songs(rec_score DESC, local_hot_score DESC, hot_score DESC);
+        CREATE INDEX IF NOT EXISTS idx_songs_hot       ON songs(hot_score DESC);
+        CREATE INDEX IF NOT EXISTS idx_ssr_singer      ON song_singer_relations(singer_id);
+        CREATE INDEX IF NOT EXISTS idx_ssr_song        ON song_singer_relations(song_id);
+        CREATE INDEX IF NOT EXISTS idx_singers_area    ON singers(area, type, hot_score DESC);
+        CREATE INDEX IF NOT EXISTS idx_singers_trim    ON singers(name_trim);
+        CREATE INDEX IF NOT EXISTS idx_singers_cap     ON singers(name_cap);
+        CREATE INDEX IF NOT EXISTS idx_singers_area_cap ON singers(area, type, name_cap);
+        CREATE INDEX IF NOT EXISTS idx_singers_group    ON singers(area, type, name_trim);
+      `);
+
+      console.log('VACUUM...');
+      db.exec('VACUUM');
+      db.close();
+
+      const after = fs.statSync(DB_PATH).size;
+      console.log(`slim: ${(before / 1024 / 1024).toFixed(0)} MB -> ${(after / 1024 / 1024).toFixed(0)} MB (省 ${((before - after) / 1024 / 1024).toFixed(0)} MB)`);
+      console.log('備份保留在 muse.db.bak，確認沒問題可以刪掉');
+      break;
+    }
+
     case 'counts': {
       // 產生「每位歌手的歌曲數」統計檔（掃 78 萬筆關聯約 20 秒，所以只做一次）
       const t0 = Date.now();
@@ -96,4 +144,7 @@ function fmt(song) {
       console.log('commands: sync | stat | search <kw> | singer <name> | hot | fetch <musicno>');
   }
 })().catch((error) => { console.error('\nFAILED:', error.message); process.exit(1); });
+
+
+
 

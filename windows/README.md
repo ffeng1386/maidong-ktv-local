@@ -416,21 +416,28 @@ windows/
 先 `cd windows`，再用附帶的 CLI 驗證：
 
 ```
-node cloud-cli.js sync             # 下載/更新曲庫（440MB → 1GB）
+node cloud-cli.js sync             # 下載/更新曲庫（440MB → 1GB）※ 手動執行，程式不會自動同步
 node cloud-cli.js stat
 node cloud-cli.js search 告白气球
 node cloud-cli.js singer 周杰伦
 node cloud-cli.js hot
 node cloud-cli.js fetch 7338267    # 取址→下載→解密，成品在 data\cloud-song\
+node cloud-cli.js counts           # 產生歌手歌曲數統計（3.8MB，約 15 秒，排序用）
+node cloud-cli.js slim             # 瘦身 muse.db：砍掉用不到的索引/表 + VACUUM（1GB → 約 420MB）
 ```
 
 注意事項：
 
+- **同步只有手動**：程式啟動不會去連服務端更新曲庫；要更新就自己跑 `sync`
+  （它會整份換掉，瘦身過的檔案會變回 1GB，跑完再 `slim` 一次即可）
+- **曲庫可以瘦身**：`muse.db` 的 1GB 裡約 700MB 是 Muse App 建的複合索引，本專案用不到；
+  `slim` 會丟掉它們、只留查詢需要的幾個並 `VACUUM` → **1GB → 約 420MB**，
+  瘦身前會自動備份成 `muse.db.bak`
 - 曲庫**只存簡體**，繁中要先過 OpenCC（`lib/zh_tw2s.txt`），否則查不到。
-- 每首歌 20–45MB，解密後留在 `data\cloud-song\`，重播不再下載。
+- 每首歌 20–75MB，解密後留在 `data\cloud-song\`，重播不再下載；
+  下載到 `songs\` 的檔案與快取是**硬連結**，不會佔兩份空間。
 - 授權門控在服務端（`device_id`），這裡只是複刻 App 的請求協議。
 - key 與 `device_id` 來自上游公開 repo 的 `ktv_api.js` / `MuseDbSync.kt`；自行分發前請確認授權範圍。
-- ⚠️ **還沒接進手機點歌頁與佇列** —— 目前只能透過 CLI 驗證，UI 接線是下一步。
 
 ---
 

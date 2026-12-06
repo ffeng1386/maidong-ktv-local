@@ -202,13 +202,16 @@ class CloudLibrary {
   }
 
   // ── 歌手分類（港台男／港台女／大陸男…）────────────────────────────────
-  /** 所有分類（area × type）與歌手數，依歌手數排序。 */
+  /** 所有分類（area × type）與歌手數，依歌手數排序。結果快取在記憶體（曲庫不會邊跑邊變）。 */
   categories() {
-    return this.open().prepare(
-      `SELECT area, type, COUNT(*) AS n FROM singers
-       WHERE deleted_at IS NULL AND name_trim <> ''
-       GROUP BY area, type ORDER BY n DESC`,
-    ).all();
+    if (!this.categoriesCache) {
+      this.categoriesCache = this.open().prepare(
+        `SELECT area, type, COUNT(*) AS n FROM singers
+         WHERE deleted_at IS NULL AND name_trim <> ''
+         GROUP BY area, type ORDER BY n DESC`,
+      ).all();
+    }
+    return this.categoriesCache;
   }
 
   /** 某個分類下的歌手，熱門優先。 */
@@ -251,6 +254,10 @@ class CloudLibrary {
 
     if (sort === 'songs') {
       // 歌曲數要 join 1.4M 筆，改成撈整個分類後用記憶體計數排序（分頁再切）
+      this.songsOrderCache = this.songsOrderCache || new Map();
+      const cacheKey = `${area}|${type}|${String(keyword || '')}`;
+      const cachedRows = this.songsOrderCache.get(cacheKey);
+      if (cachedRows) return cachedRows.slice(offset, offset + limit).map(withCount);
       const rows = this.open().prepare(
         `SELECT id, name, type, area, hot_score, name_cap FROM singers
          WHERE deleted_at IS NULL AND name_trim <> '' ${where}`,
@@ -258,6 +265,7 @@ class CloudLibrary {
       rows.sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0)
         || b.hot_score - a.hot_score
         || String(a.name_cap || a.name).localeCompare(String(b.name_cap || b.name)));
+      this.songsOrderCache.set(cacheKey, rows);   // 分類內順序不快變，快取起來
       return rows.slice(offset, offset + limit).map(withCount);
     }
 
@@ -569,3 +577,5 @@ function decryptFile(inputFile, outPath) {
 }
 
 module.exports = { CloudLibrary, decryptFile, decryptNeeded };
+
+
