@@ -9,7 +9,9 @@
  */
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { execFileSync, spawn } = require('node:child_process');
 const { URL } = require('node:url');
 const { Library, loadT2S, isInside } = require('./lib/library');
 const { VlcPlayer } = require('./lib/player-vlc');
@@ -24,7 +26,7 @@ function loadConfig() {
   if (!fs.existsSync(CONFIG_FILE)) {
     if (fs.existsSync(EXAMPLE_FILE)) fs.copyFileSync(EXAMPLE_FILE, CONFIG_FILE);
     else fs.writeFileSync(CONFIG_FILE, JSON.stringify({ port: 8765, libraryRoots: [] }, null, 2));
-    console.log('[config] 已建立 config.json，請編輯 libraryRoots 指向放歌的磁碟。');
+    console.log('[config] created config.json — edit libraryRoots to point at your songs folder');
   }
   const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
   // 相對路徑一律以程式所在目錄為基準（雙擊 start.bat 時的工作目錄不一定是這裡）
@@ -35,7 +37,7 @@ function loadConfig() {
     const fallback = path.join(ROOT, 'songs');
     fs.mkdirSync(fallback, { recursive: true });
     cfg.libraryRoots = [fallback];
-    console.log(`[config] libraryRoots 為空，改用 ${fallback}（把歌複製進去即可）`);
+    console.log(`[config] libraryRoots empty; using ${fallback} (drop songs there)`);
   }
   return cfg;
 }
@@ -56,12 +58,61 @@ const MIME = {
   '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.wav': 'audio/wav',
 };
 
+// ── 區網位址 ────────────────────────────────────────────────────────────
+/**
+ * 虛擬網卡名稱特徵。Windows 上 vEthernet（Hyper-V 預設交換器）、WSL、Docker、
+ * VMware 這些會被排在真正的網卡前面，直接取第一個位址會印出 172.20.x.x 這種
+ * 只有本機能用的網段，手機掃了連不上。
+ */
+const VIRTUAL_ADAPTER = /(vethernet|wsl|hyper-?v|virtualbox|vmware|vmnet|docker|container|tailscale|zerotier|wireguard|loopback|bluetooth|hamachi|radmin|npcap)/i;
+
+function lanScore(name, address) {
+  const [a, b] = address.split('.').map(Number);
+  let score = 0;
+  if (VIRTUAL_ADAPTER.test(name)) score -= 100;
+  if (a === 192 && b === 168) score += 50;                    // 家用／小型辦公室最常見
+  else if (a === 10) score += 40;
+  else if (a === 172 && b >= 16 && b <= 31) score += 10;      // 私有網段，但常被 WSL/Docker 佔用
+  else score += 5;
+  return score;
+}
+
+/** 依「比較像真的區網」排序後的 IPv4 位址清單，第一筆用來顯示手機點歌網址。 */
+function lanAddresses() {
+  const found = [];
+  const pinned = (CONFIG.publicHost || '').trim();       // config 可指定要對外宣告哪個 IP
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const info of list || []) {
+      if (info.family !== 'IPv4' || info.internal) continue;
+      if (info.address.startsWith('169.254.')) continue;      // APIPA＝沒拿到 DHCP
+      found.push({ name, address: info.address, score: lanScore(name, info.address) });
+    }
+  }
+  if (pinned) {
+    const match = found.find((x) => x.address === pinned);
+    if (match) match.score += 1000;
+  }
+  return found.sort((x, y) => y.score - x.score);
+}
+
+/**
+ * 手機該連的那一個位址（單一、確定的）。
+ * 手機會在別的裝置上，**絕不能是 localhost / 127.0.0.1**；
+ * 取不到區網 IP 時寧可回 null 讓畫面顯示警告，也不要給一個連不上的位址。
+ */
+function phoneAddress() {
+  const pinned = (CONFIG.publicHost || '').trim();
+  if (pinned) return pinned;
+  const lan = lanAddresses();
+  return lan.length ? lan[0].address : null;
+}
+
 // ── 曲庫 ────────────────────────────────────────────────────────────────
 const t2s = loadT2S(path.join(ROOT, 'lib', 'zh_tw2s.txt'));
 const library = new Library(CONFIG.libraryRoots.concat(CONFIG.extraRoots || []), t2s);
 const scanned = library.scan();
-console.log(`[library] ${scanned} 首，根目錄: ${library.roots.join(' | ')}`);
-if (scanned === 0) console.log('[library] 沒掃到歌：請確認 config.json 的 libraryRoots 指向真的有 .mp4/.mkv/.mp3 的資料夾');
+console.log(`[library] ${scanned} songs, roots: ${library.roots.join(' | ')}`);
+if (scanned === 0) console.log('[library] no songs found — check libraryRoots in config.json');
 
 // ── 播放引擎：mpv（首選）→ VLC（備援）→ 瀏覽器 ─────────────────────────
 const PLAYER_MODE = String(CONFIG.player || 'auto').toLowerCase();   // auto | mpv | vlc | browser
@@ -72,6 +123,7 @@ const MPV_EXE = (() => {
     path.join(ROOT, 'mpv', 'mpv.exe'),
     'C:\\Program Files\\mpv\\mpv.exe',
     'C:\\Program Files (x86)\\mpv\\mpv.exe',
+    'C:\\Program Files\\MPV Player\\mpv.exe',      // winget（shinchiro.mpv）的安裝位置
   );
   return candidates.find((p) => fs.existsSync(p)) || candidates[0];
 })();
@@ -86,14 +138,62 @@ const VLC_EXE = (() => {
   return candidates.find((p) => fs.existsSync(p)) || candidates[0];
 })();
 
-const onTrackEnd = () => { advanceQueue().catch((e) => console.error('[player] 接歌失敗', e.message)); };
+const onTrackEnd = () => { advancePlayback(true).catch((e) => console.error('[player] advance failed', e.message)); };
 
-const mpv = new MpvPlayer({ exe: MPV_EXE, onEnd: onTrackEnd });
+// ── 畫面版面：頂部狀態列 + 影片區（兩者不重疊）──────────────────────────
+// BAR_HEIGHT 用 CSS px（跟 bar.html 的版面一致），實際像素要再乘 DPI 比例。
+// barHeight: 0 是「不要狀態列」，所以不能寫成 Number(x) || 48（0 會被當成沒設定）
+const BAR_HEIGHT = CONFIG.barHeight === undefined || CONFIG.barHeight === null
+  ? 60
+  : Math.max(0, Number(CONFIG.barHeight) || 0);
+
+/** 問 PowerShell 主螢幕的實體像素範圍與 DPI（Node 沒有內建 API）。 */
+let cachedScreen = undefined;
+function screenBounds() {
+  if (cachedScreen !== undefined) return cachedScreen;
+  cachedScreen = null;
+  try {
+    const out = execFileSync('powershell', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'screen-size.ps1'),
+    ], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+    const m = /(-?\d+),(-?\d+),(\d+),(\d+),(\d+)/.exec(out);
+    if (m) cachedScreen = { x: +m[1], y: +m[2], width: +m[3], height: +m[4], dpi: +m[5] || 96 };
+  } catch (_) { /* 拿不到就退回 --fullscreen */ }
+  return cachedScreen;
+}
+
+/** 狀態列高度（狀態列視窗用 --force-device-scale-factor=1，所以 CSS px = 實體 px）。 */
+function barHeightPx() {
+  return BAR_HEIGHT;
+}
+
+/** 影片要鋪的矩形：狀態列佔螢幕最上面一條，影片鋪下面那塊（16:9 由 mpv 自己補黑邊）。 */
+function mpvWindowRect() {
+  if (CONFIG.mpvFullscreen === false) return null;
+  if (CONFIG.barHeight === 0) return null;          // 想全螢幕就把 barHeight 設 0
+  const b = screenBounds();
+  if (!b) return null;
+  const bar = barHeightPx();
+  return { x: b.x, y: b.y + bar, width: b.width, height: Math.max(240, b.height - bar) };
+}
+
+const mpv = new MpvPlayer({
+  exe: MPV_EXE,
+  onEnd: onTrackEnd,
+  // 電視用法：無邊框。控制列佔螢幕最底部 BAR_HEIGHT px，影片只鋪上面那塊，
+  // 兩者不重疊 —— 就不用跟 mpv 的全螢幕獨佔搶 z-order。
+  fullscreen: CONFIG.mpvFullscreen !== false,
+  borderless: CONFIG.mpvBorderless !== false,
+  osc: CONFIG.mpvOsc === true,
+  windowRect: mpvWindowRect(),
+});
 const vlc = new VlcPlayer({
   exe: VLC_EXE,
   port: CONFIG.vlcPort || 8099,
   password: CONFIG.vlcPassword || 'maidong',
   onEnd: onTrackEnd,
+  // VLC 是備援：讓它自己全螢幕，頂部狀態列是置頂視窗會蓋在上面
+  fullscreen: CONFIG.vlcFullscreen !== false,
 });
 
 /** 兩種播放器統一介面：{kind, play, pause, resume, seek, setVolume, setAudioTrack, status, stop, shutdown} */
@@ -140,16 +240,16 @@ async function initEngine() {
   if (PLAYER_MODE === 'browser') { engineKind = 'browser'; return; }
   if (PLAYER_MODE === 'mpv' || PLAYER_MODE === 'auto') {
     if (mpv.available) {
-      try { await mpv.start(); engine = engines.mpv; engineKind = 'mpv'; console.log(`[player] 模式: mpv (${MPV_EXE})`); return; }
-      catch (error) { console.log(`[player] mpv 不可用：${error.message}`); }
+      try { await mpv.start(); engine = engines.mpv; engineKind = 'mpv'; console.log(`[player] mode: mpv (${MPV_EXE})`); return; }
+      catch (error) { console.log(`[player] mpv unavailable: ${error.message}`); }
     } else {
-      console.log(`[player] 找不到 mpv: ${MPV_EXE}`);
+      console.log(`[player] mpv not found: ${MPV_EXE}`);
     }
-    if (PLAYER_MODE === 'mpv') { engineKind = 'browser'; console.log('[player] 指定 mpv 但啟動失敗，退回瀏覽器'); return; }
+    if (PLAYER_MODE === 'mpv') { engineKind = 'browser'; console.log('[player] mpv requested but failed to start; using browser'); return; }
   }
-  if (vlc.available) { engine = engines.vlc; engineKind = 'vlc'; console.log(`[player] 模式: VLC (${VLC_EXE})`); return; }
+  if (vlc.available) { engine = engines.vlc; engineKind = 'vlc'; console.log(`[player] mode: VLC (${VLC_EXE})`); return; }
   engineKind = 'browser';
-  console.log(`[player] 模式: 瀏覽器（找不到 mpv / ${VLC_EXE}）`);
+  console.log(`[player] mode: browser (no mpv / ${VLC_EXE})`);
 }
 
 // ── 播放狀態（持久化到 data/state.json）──────────────────────────────────
@@ -167,14 +267,25 @@ const DEFAULT_EQ = {
 };
 
 const state = {
-  queue: [],          // queue[0] 為正在播放
+  queue: [],          // 已點清單，queue[0] 為正在播放的點播歌曲
+  randomId: null,     // 正在播放的公放（隨機）歌曲 id —— 隨機歌曲不進 queue
   playing: false,
   position: 0,
+  autoNext: CONFIG.autoNext !== false,   // 自然播完後自動接下一首／進公放
   musicVolume: 85,
   micVolume: 70,
   vocalMode: 'accompany',
   equalizer: JSON.parse(JSON.stringify(DEFAULT_EQ)),
 };
+
+/** 從本地曲庫隨機挑一首（盡量不要跟剛播完的那首重複）。 */
+function pickRandomSong(avoidId = null) {
+  const songs = library.songs;
+  if (!songs.length) return null;
+  const pool = songs.filter((song) => song.id !== avoidId);
+  const list = pool.length ? pool : songs;
+  return list[Math.floor(Math.random() * list.length)];
+}
 
 function loadState() {
   try {
@@ -184,6 +295,8 @@ function loadState() {
     state.equalizer = { ...DEFAULT_EQ, ...(saved.equalizer || {}) };
     // 佇列裡的歌可能已被刪除，過濾掉不存在的
     state.queue = (state.queue || []).filter((s) => s && library.get(s.id));
+    // 上次在播的公放歌若已不存在就不要復原
+    if (state.randomId && !library.get(state.randomId)) state.randomId = null;
   } catch (_) { /* 第一次啟動 */ }
 }
 
@@ -191,18 +304,26 @@ function saveState() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
-  } catch (error) { console.error('[state] 儲存失敗', error.message); }
+  } catch (error) { console.error('[state] save failed', error.message); }
 }
 
 function publicSong(song) {
   if (!song) return null;
   const { id, title, singer, language, category, remote } = song;
-  return { id, title, singer, language: language || '', category: category || '本地', remote: !!remote };
+  return { id, title, singer, language: language || '', category: category || 'local', remote: !!remote };
 }
 
-function currentSong() { return state.queue[0] || null; }
+/**
+ * 目前正在播的歌。
+ * 公放曲目優先於已點清單——公放在播時即使使用者已經點歌，
+ * 也要等這首播完才切進點歌（與 Android 一致）。
+ */
+function currentSong() {
+  if (state.randomId) return library.get(state.randomId);
+  return state.queue[0] || null;
+}
 
-// ── 播放控制（原生模式由 VLC 執行，瀏覽器模式交給 /tv 頁面）──────────────
+// ── 播放控制（原生模式由 mpv／VLC 執行，瀏覽器模式交給 /tv 頁面）────────
 async function startCurrent() {
   const song = currentSong();
   state.position = 0;
@@ -210,27 +331,98 @@ async function startCurrent() {
   if (!engine) { state.playing = true; return; }
   const full = library.get(song.id);
   if (!full) { state.playing = false; return; }
-  const accompaniment = state.vocalMode === 'accompany' ? full.accompanimentPath : null;
+  // 外部 MP3 伴奏**一律**載入（VLC 用 --input-slave、mpv 用 audio-add），
+  // 之後用音軌切換決定要聽原唱還是伴奏 —— 這樣切換不用重開檔案、不會重播。
+  const accompaniment = full.accompanimentPath || null;
   try {
     await engine.play(full.path, { accompaniment, volume: state.musicVolume });
     state.playing = true;
+    await applyAudioMode(song);
   } catch (error) {
-    console.error('[player] 播放失敗', error.message);
+    console.error('[player] playback failed', error.message);
     state.playing = false;
   }
 }
 
-async function advanceQueue() {
+// ── 切歌／續播（對齊 Android 版 advancePlayback 的語意）─────────────────
+/**
+ * 切歌與續播的統一入口。`fromCompletion` 表示是不是「自然播完」：
+ *   - 點歌清單還有歌            → 播下一首
+ *   - 點歌清單空了（最後一首）  → 進公放：隨機播一首本地歌
+ *   - 公放在播                  → 接著下一首隨機歌
+ *   - 手動模式（autoNext=false）自然播完 → 停在待機
+ * 公放歌曲**不進**已點清單；點歌會立刻打斷公放、切到已點的那首（見 POST /api/v1/queue）。
+ */
+async function advancePlayback(fromCompletion) {
+  const previous = currentSong();
+
+  // 1) 公放曲目在播
+  if (state.randomId) {
+    if (fromCompletion && !state.autoNext) { await stopPlayback(); return; }
+    if (state.queue.length) {                 // 邊界情況：已點清單有歌就直接接過去
+      state.randomId = null;
+      await startCurrent();
+      saveState();
+      return;
+    }
+    await playRandom({ avoidId: state.randomId });
+    return;
+  }
+
+  // 2) 什麼都沒在播
+  if (!state.queue.length) {
+    if (fromCompletion && state.autoNext) { await playRandom(); return; }
+    await stopPlayback();
+    return;
+  }
+
+  // 3) 點播中：這首離開已點清單（不管是播完還是被切掉）
   state.queue.shift();
   state.position = 0;
-  if (state.queue.length) await startCurrent();
-  else state.playing = false;
+
+  if ((!fromCompletion || state.autoNext) && state.queue.length) {
+    await startCurrent();
+    saveState();
+    return;
+  }
+  if (fromCompletion && state.autoNext) {     // 最後一首自然播完 → 進公放
+    await playRandom({ avoidId: previous && previous.id });
+    saveState();
+    return;
+  }
+  if (!fromCompletion) {                      // 在最後一首按切歌 → 進公放
+    await playRandom({ avoidId: previous && previous.id });
+    saveState();
+    return;
+  }
+  // 手動模式自然播完：停在待機
+  await stopPlayback();
+}
+
+/** 播一首隨機本地歌（公放）。 */
+async function playRandom({ avoidId = null } = {}) {
+  const pick = pickRandomSong(avoidId);
+  if (!pick) { await stopPlayback(); return false; }
+  state.randomId = pick.id;
+  console.log(`[random] public-play ${pick.singer ? pick.singer + ' - ' : ''}${pick.title}`);
+  await startCurrent();
+  saveState();
+  return true;
+}
+
+/** 停止播放並回到待機（一定要真的把播放器停掉，不能只改狀態）。 */
+async function stopPlayback() {
+  state.randomId = null;
+  state.playing = false;
+  state.position = 0;
+  if (engine) await engine.stop().catch(() => {});
   saveState();
 }
 
-/** 原生模式：每秒同步 VLC 狀態（時間／播放中）。播完由 VLC 程序結束事件處理。 */
+/** 原生模式：每秒同步播放器狀態（時間／播放中）。播完由播放器的結束事件處理。 */
 async function syncPlayer() {
-  if (!engine || !state.queue.length) return;
+  if (!engine) return;
+  if (!state.queue.length && !state.randomId) return;
   const st = await engine.status();
   if (!st) return;
   state.position = typeof st.time === 'number' ? st.time : 0;
@@ -240,21 +432,44 @@ async function syncPlayer() {
 }
 setInterval(() => { syncPlayer().catch(() => {}); }, 1000);
 
-/** 依 vocalMode 決定：有外部伴奏 MP3 就重播並疊上去，否則切 VLC 音軌。 */
+/**
+ * 依 vocalMode 切換音軌 —— **不重開檔案、不重播**。
+ *
+ * 檔案可能有兩種情況：
+ *   1. 雙音軌影片（原唱／伴奏各一條 AAC）：直接切 audio_track
+ *   2. 單音軌影片 + 旁邊一個 _純伴奏.mp3：mp3 當 slave 載入後會排在最後一條音軌
+ * 開檔時一律把伴奏載進來，這裡只負責選對那一條。
+ */
 async function applyAudioMode(song) {
   if (!engine || !song) return;
   const full = library.get(song.id);
   if (!full) return;
-  if (state.vocalMode === 'accompany' && full.accompanimentPath) {
-    await startCurrent();                       // 重新開檔，輸入外部伴奏
-    return;
+
+  let status = await engine.status();
+  let tracks = status?.audioTracks || [];
+  // 剛開檔的瞬間音軌清單可能還沒就緒，等一下子
+  for (let i = 0; i < 10 && tracks.length === 0; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    status = await engine.status();
+    tracks = status?.audioTracks || [];
   }
-  const status = await engine.status();
-  const tracks = status?.audioTracks || [];
-  if (tracks.length < 2) return;                // 單音軌檔案沒得切
-  const originalId = CONFIG.audioTrackOriginal || tracks[0].id;
-  const accompanyId = CONFIG.audioTrackAccompany || tracks[1].id;
-  await engine.setAudioTrack(state.vocalMode === 'original' ? originalId : accompanyId);
+  if (!tracks.length) return;                     // 完全沒有音軌就沒得切
+
+  const wantAccompany = state.vocalMode === 'accompany';
+  // 外部伴奏的 codec 在 VLC 是「MPEG Audio layer 3」、在 mpv 是「mp3」
+  const slaveTrack = full.accompanimentPath
+    ? tracks.find((t) => /mp3|mpeg audio layer 3|mpeg-1 layer 3/i.test(String(t.codec || '')))
+    : null;
+
+  let target;
+  if (wantAccompany) {
+    target = slaveTrack ? slaveTrack.id
+      : (CONFIG.audioTrackAccompany || (tracks.length > 1 ? tracks[1].id : tracks[0].id));
+  } else {
+    target = CONFIG.audioTrackOriginal || tracks[0].id;
+  }
+  if (target === undefined || target === null) return;
+  await engine.setAudioTrack(target).catch(() => {});
 }
 
 // ── HTTP ────────────────────────────────────────────────────────────────
@@ -294,7 +509,7 @@ function serveStatic(res, filePath) {
 /** 影片串流，支援 Range（拖動進度條要用）。 */
 function serveMedia(req, res, filePath) {
   fs.stat(filePath, (err, stat) => {
-    if (err || !stat.isFile()) { json(res, { ok: false, error: '檔案不存在' }, 404); return; }
+    if (err || !stat.isFile()) { json(res, { ok: false, error: 'file not found' }, 404); return; }
     const type = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
     const range = req.headers.range;
     if (!range) {
@@ -327,13 +542,17 @@ async function handleApi(req, res, url) {
 
   if (pathname === '/api/v1/state' && req.method === 'GET') {
     const cur = currentSong();
+    const random = !!state.randomId;
     return json(res, {
       ok: true,
       playing: state.playing,
       position: state.position,
       current: publicSong(cur),
-      next: publicSong(state.queue[1]),
-      queueSize: Math.max(state.queue.length - 1, 0),
+      // 公放在播時，整個已點清單都還沒開始播
+      next: publicSong(random ? state.queue[0] : state.queue[1]),
+      queueSize: random ? state.queue.length : Math.max(state.queue.length - 1, 0),
+      random,
+      autoNext: state.autoNext,
       musicVolume: state.musicVolume,
       micVolume: state.micVolume,
       vocalMode: state.vocalMode,
@@ -341,6 +560,21 @@ async function handleApi(req, res, url) {
       mode: engineKind,
       restartToken: state.restartToken || 0,
       server: 'windows',
+    });
+  }
+
+  // 這台播放端自己是誰：讓 /tv 與手機頁可以明示「這個 IP 控制這台」
+  if (pathname === '/api/v1/server' && req.method === 'GET') {
+    const address = phoneAddress();
+    return json(res, {
+      ok: true,
+      host: os.hostname(),
+      port: CONFIG.port,
+      address,                                             // 手機該連的唯一位址（取不到就是 null）
+      primary: address,                                    // 舊欄位，保留相容
+      phoneUrl: address ? `http://${address}:${CONFIG.port}/` : null,
+      mode: engineKind,
+      interfaces: lanAddresses().map((x) => ({ address: x.address, name: x.name })),
     });
   }
 
@@ -378,11 +612,19 @@ async function handleApi(req, res, url) {
     if (req.method === 'POST') {
       const body = await readBody(req);
       const song = library.get(body.songId);
-      if (!song) return json(res, { ok: false, error: '找不到這首歌' }, 404);
+      if (!song) return json(res, { ok: false, error: 'song not found' }, 404);
+      const idle = !state.randomId && !state.playing && state.queue.length === 0;
       if (!state.queue.some((s) => s.id === song.id)) state.queue.push(publicSong(song));
-      if (state.queue.length === 1) { await startCurrent(); }
+      if (state.randomId) {
+        // 點歌打斷公放中的隨機歌：直接切到已點的那首
+        state.randomId = null;
+        state.position = 0;
+        await startCurrent();
+      } else if (idle) {
+        await startCurrent();
+      }
       saveState();
-      return json(res, { ok: true, queueSize: Math.max(state.queue.length - 1, 0) });
+      return json(res, { ok: true, queueSize: state.randomId ? state.queue.length : Math.max(state.queue.length - 1, 0) });
     }
   }
 
@@ -390,10 +632,14 @@ async function handleApi(req, res, url) {
   if (queueMatch) {
     const id = decodeURIComponent(queueMatch[1]);
     const index = state.queue.findIndex((s) => s.id === id);
-    if (index < 0) return json(res, { ok: false, error: '歌單裡沒有這首歌' }, 404);
+    if (index < 0) return json(res, { ok: false, error: 'song not in queue' }, 404);
     if (req.method === 'DELETE') {
       state.queue.splice(index, 1);
-      if (index === 0) { state.position = 0; await startCurrent(); if (!state.queue.length && engine) await engine.stop().catch(() => {}); }
+      if (index === 0 && !state.randomId) {
+        state.position = 0;
+        if (state.queue.length) await startCurrent();
+        else await stopPlayback();
+      }
       saveState();
       return json(res, { ok: true });
     }
@@ -408,6 +654,7 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/v1/player/actions' && req.method === 'POST') {
     const { action } = await readBody(req);
     if (engine) {
+      // 手機頁送的是 replay（「重唱」），不是 prev
       if (action === 'replay') {
         state.restartToken = (state.restartToken || 0) + 1;
         state.position = 0; state.playing = true;
@@ -418,24 +665,22 @@ async function handleApi(req, res, url) {
       }
       if (action === 'pause') { await engine.pause(); state.playing = false; }
       else if (action === 'resume' || action === 'play') { await engine.resume(); state.playing = true; }
-      else if (action === 'next') { await advanceQueue(); return json(res, { ok: true, playing: state.playing }); }
+      else if (action === 'next') { await advancePlayback(false); return json(res, { ok: true, playing: state.playing, current: publicSong(currentSong()) }); }
       else if (action === 'prev') { await engine.seek(0); state.position = 0; }
-      else if (action === 'stop') { await engine.stop(); state.playing = false; state.position = 0; }
+      else if (action === 'stop') { await stopPlayback(); return json(res, { ok: true, playing: state.playing }); }
       saveState();
       return json(res, { ok: true, playing: state.playing });
     }
+    // 瀏覽器模式：狀態由 /tv 頁面依 state 自行播放
     if (action === 'replay') {
       state.restartToken = (state.restartToken || 0) + 1;
       state.position = 0; state.playing = true;
     }
     else if (action === 'pause') state.playing = false;
     else if (action === 'resume' || action === 'play') state.playing = true;
-    else if (action === 'next') {
-      state.queue.shift();
-      state.position = 0;
-      state.playing = state.queue.length > 0;
-    } else if (action === 'prev') { state.position = 0; }
-    else if (action === 'stop') { state.playing = false; state.position = 0; }
+    else if (action === 'next') { await advancePlayback(false); return json(res, { ok: true, playing: state.playing, current: publicSong(currentSong()) }); }
+    else if (action === 'prev') { state.position = 0; }
+    else if (action === 'stop') { await stopPlayback(); return json(res, { ok: true, playing: state.playing }); }
     saveState();
     return json(res, { ok: true, playing: state.playing });
   }
@@ -473,6 +718,13 @@ async function handleApi(req, res, url) {
     return json(res, { ok: true, equalizer: eq });
   }
 
+  // 關機：狀態列上的 EXIT 按鈕用。一起收掉播放器、狀態列視窗與後端。
+  if (pathname === '/api/v1/shutdown' && req.method === 'POST') {
+    json(res, { ok: true });
+    setTimeout(() => { shutdownAll().catch(() => process.exit(0)); }, 200);
+    return;
+  }
+
   // 重新掃描曲庫（新增/刪除檔案後不必重啟）
   if (pathname === '/api/v1/library/rescan' && req.method === 'POST') {
     const count = library.scan();
@@ -483,10 +735,8 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/v1/player/events' && req.method === 'POST') {
     const body = await readBody(req);
     if (body.type === 'ended') {
-      state.queue.shift();
-      state.position = 0;
-      state.playing = state.queue.length > 0;
-      saveState();
+      // 瀏覽器模式播完：走同一套切歌規則（含進公放）
+      await advancePlayback(true);
       return json(res, { ok: true, current: publicSong(currentSong()) });
     }
     if (body.type === 'time' && typeof body.position === 'number') {
@@ -501,6 +751,11 @@ async function handleApi(req, res, url) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  // 只記錄「非本機」的請求：手機到底有沒有連上，看這裡最直接
+  const remote = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  if (remote && !/^(127\.0\.0\.1|::1)$/.test(remote)) {
+    console.log(`[req] ${req.method} ${req.url} from ${remote}`);
+  }
   try {
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
 
@@ -508,11 +763,12 @@ const server = http.createServer(async (req, res) => {
       return serveStatic(res, path.join(PUBLIC_DIR, 'mobile', 'index.html'));
     }
     if (url.pathname === '/tv') return serveStatic(res, path.join(PUBLIC_DIR, 'tv.html'));
+    if (url.pathname === '/bar') return serveStatic(res, path.join(PUBLIC_DIR, 'bar.html'));
 
     if (url.pathname.startsWith('/media/')) {
       const id = decodeURIComponent(url.pathname.slice('/media/'.length));
       const song = library.get(id);
-      if (!song) return json(res, { ok: false, error: '找不到檔案' }, 404);
+      if (!song) return json(res, { ok: false, error: 'file not found' }, 404);
       return serveMedia(req, res, song.path);
     }
 
@@ -530,21 +786,21 @@ const server = http.createServer(async (req, res) => {
   loadState();
   await initEngine();
   if (process.argv.includes('--selftest')) {
-    console.log(`[selftest] 播放引擎 = ${engineKind}`);
-    console.log(`[selftest] mpv = ${mpv.available ? MPV_EXE : '未找到'}`);
-    console.log(`[selftest] vlc = ${vlc.available ? VLC_EXE : '未找到'}`);
-    console.log(`[selftest] 曲庫 = ${library.songs.length} 首 (${library.roots.join(' | ')})`);
+    console.log(`[selftest] engine = ${engineKind}`);
+    console.log(`[selftest] mpv = ${mpv.available ? MPV_EXE : 'not found'}`);
+    console.log(`[selftest] vlc = ${vlc.available ? VLC_EXE : 'not found'}`);
+    console.log(`[selftest] library = ${library.songs.length} songs (${library.roots.join(' | ')})`);
     if (engine) await engine.shutdown().catch(() => {});
     process.exit(0);
   }
-  const os = require('node:os');
   server.listen(CONFIG.port, () => {
-    const lan = Object.values(os.networkInterfaces()).flat()
-      .filter((n) => n && n.family === 'IPv4' && !n.internal)
-      .map((n) => n.address);
-    console.log(`[server] 手機點歌頁 http://${lan[0] || 'localhost'}:${CONFIG.port}/`);
-    console.log(`[server] 播放頁（狀態看板） http://localhost:${CONFIG.port}/tv`);
-    console.log(`[server] 區網地址: ${lan.join(', ') || '(無)'}`);
+    const address = phoneAddress();
+    if (address) {
+      console.log(`[server] phone page: http://${address}:${CONFIG.port}/   (open this on your phone)`);
+    } else {
+      console.log('[server] no LAN IP — phone cannot connect; check Wi-Fi / Ethernet');
+    }
+    console.log(`[server] player page: http://localhost:${CONFIG.port}/tv   (this PC only)`);
   });
 })();
 
@@ -554,3 +810,35 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     process.exit(0);
   });
 }
+
+/**
+ * 關閉整個播放端：播放器 → 狀態列視窗 → 後端行程。
+ *
+ * 狀態列是另一個行程（Edge），後端關不掉它之外的方式，
+ * 所以用 PowerShell 依視窗標題把它收掉。
+ */
+async function shutdownAll() {
+  console.log('[server] shutdown requested; closing player and status bar');
+  try { if (engine) await engine.shutdown(); } catch (_) {}
+
+  // 狀態列是另一個行程：啟動時 control-bar.ps1 會把它的 PID 寫進 bar.pid，
+  // 這裡直接殺 PID（比用視窗標題比對可靠，也不受中文編碼影響）。
+  try {
+    const pidFile = path.join(ROOT, 'bar.pid');
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      if (pid) process.kill(pid);
+      fs.unlinkSync(pidFile);
+    }
+  } catch (error) {
+    console.error('[server] closing status bar failed:', error.message);
+  }
+
+  setTimeout(() => process.exit(0), 600);
+}
+
+
+
+
+
+

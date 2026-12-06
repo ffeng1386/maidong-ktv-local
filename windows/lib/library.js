@@ -242,7 +242,7 @@ class Library {
         title: primary.title || primary.rel,
         singer: primary.singer,
         language: primary.language,
-        category: '本地',
+        category: 'local',
         remote: false,
         ext: primary.ext,
         accompaniment: attached ? attached.rel : null,
