@@ -10,14 +10,19 @@ echo ============================================
 echo Folder: %~dp0
 echo.
 
-rem 優先用資料夾內附的 node（免安裝版），沒有才找系統的
+rem 優先用資料夾內附的 node（免安裝版），再找系統的，都沒有就自動安裝
 set "NODE="
 if exist "%~dp0runtime\node.exe" set "NODE=%~dp0runtime\node.exe"
 if not defined NODE (
   for /f "delims=" %%I in ('where node 2^>nul') do if not defined NODE set "NODE=%%I"
 )
 if not defined NODE (
-  echo [ERROR] node.exe not found. Install Node.js 22+: https://nodejs.org/
+  echo [INFO] node.exe not found - trying to install it automatically...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install-node.ps1"
+  if exist "%~dp0runtime\node.exe" set "NODE=%~dp0runtime\node.exe"
+)
+if not defined NODE (
+  echo [ERROR] node.exe still missing. Install Node.js 22+: https://nodejs.org/
   echo.
   pause
   exit /b 1

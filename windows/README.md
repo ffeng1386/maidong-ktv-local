@@ -14,7 +14,7 @@
 | 項目 | 需求 |
 |---|---|
 | 作業系統 | Windows 10 / 11 |
-| Node.js | **22 以上**（或把免安裝的 `node.exe` 放進 `runtime\`） |
+| Node.js | **已內附** `runtime\node.exe`（Node 24），不用另外裝；真的缺了 `start.bat` 會自動安裝 |
 | 播放器 | mpv（建議）／ VLC（備援）／ 都不用（瀏覽器播放） |
 | 螢幕 | 建議 1920×1080；其他解析度會自動換算 |
 
@@ -291,7 +291,9 @@ HTTP 介面（`127.0.0.1:8099`）。兩者都包成同一個介面，上層邏�
 
 ```
 windows/
-├─ start.bat            # 啟動器（找 node → launch.ps1 → 這裡跑後端）
+├─ start.bat            # 啟動器（runtime\node.exe → launch.ps1 → 這裡跑後端）
+├─ install-node.ps1     # 找不到 node.exe 時自動安裝（winget → 官方免安裝 zip）
+├─ runtime\node.exe      # 內附的免安裝 Node（免安裝 Node.js）
 ├─ launch.ps1           # 等後端就緒，依播放模式開狀態列或全螢幕頁
 ├─ control-bar.ps1      # 把 /bar 開成「頂部、置頂、無邊框」的小視窗
 ├─ open-player.bat      # 瀏覽器模式用：Edge kiosk 開 /tv
@@ -361,6 +363,7 @@ runtime\node.exe cloud-cli.js fetch 7338267    # 取址→下載→解密，成�
 - 瀏覽器模式不能切原唱／伴唱
 - 狀態列是瀏覽器視窗，第一次啟動會多花 1～2 秒
 - 沒有帳號驗證，請只在內網使用
+
 
 
 
