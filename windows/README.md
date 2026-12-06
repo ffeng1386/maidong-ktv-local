@@ -13,10 +13,21 @@
 
 | 項目 | 需求 |
 |---|---|
-| 作業系統 | Windows 10 / 11 |
+| 作業系統 | **Windows 10 1809（2018-10）以上／Windows 11**，**x64** |
 | Node.js | **已內附** `runtime\node.exe`（Node 24），不用另外裝；真的缺了 `start.bat` 會自動安裝 |
 | 播放器 | mpv（建議）／ VLC（備援）／ 都不用（瀏覽器播放） |
 | 螢幕 | 建議 1920×1080；其他解析度會自動換算 |
+
+### ⚠️ 平台限制
+
+- **只支援 x64**：內附的 `node.exe` 與 `mpv.exe` 都是 x64。ARM64 的 Windows 要自己換成
+  arm64 版（`runtime\node.exe`、`mpv\mpv.exe` 換掉即可，程式本身不用改）；x86 32 位元不支援。
+- **Windows 10 可用**，只有兩處降級（都不影響功能）：
+  - Win11 才有的 DWM 圓角／邊框色（`DwmSetWindowAttribute` 33/34）會被忽略 ——
+    本來就沒依賴它，狀態列下面那條亮邊是靠「影片視窗置頂」蓋掉的
+  - 其餘 `chcp 65001`、`fs.watch` recursive、`GetDpiForWindow`、Chromium 在
+    Win10 1809+ 都支援
+- Node 22+ 本身就不再支援 Windows 7 / 8.1，所以 1809 是硬底線。
 
 ### ⚠️ mpv 要選「baseline」版本
 
