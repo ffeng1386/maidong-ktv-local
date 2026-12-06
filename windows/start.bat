@@ -27,6 +27,13 @@ if not defined NODE (
 )
 echo [1/3] Node: %NODE%
 "%NODE%" --version
+rem 雲端曲庫需要 node:sqlite（Node 23.4+ 內建）；舊版 Node 只影響雲端，本機播放照常
+"%NODE%" -e "require('node:sqlite')" >nul 2>nul
+if errorlevel 1 (
+  echo [WARN] This Node.js cannot load node:sqlite - cloud library will be DISABLED.
+  echo        Local playback still works. Install Node.js 24 LTS for cloud features.
+  echo.
+)
 echo.
 
 if not exist "config.json" (

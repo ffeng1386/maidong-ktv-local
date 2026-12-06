@@ -16,7 +16,15 @@ const { URL } = require('node:url');
 const { Library, loadT2S, isInside } = require('./lib/library');
 const { VlcPlayer } = require('./lib/player-vlc');
 const { MpvPlayer } = require('./lib/player-mpv');
-const { CloudLibrary } = require('./lib/cloud');
+// 雲端曲庫需要 node:sqlite（Node 23.4+ 內建）。舊版 Node 上就整個功能停用，
+// 但本機播放照常 —— 不可以因為這個模組載入失敗就讓後端起不來。
+let CloudLibrary = null;
+try {
+  ({ CloudLibrary } = require('./lib/cloud'));
+} catch (error) {
+  console.error('[cloud] disabled: node:sqlite unavailable —', error.message);
+  console.error('[cloud] upgrade to Node.js 24 LTS to use the cloud library');
+}
 
 const ROOT = __dirname;
 const CONFIG_FILE = path.join(ROOT, 'config.json');
@@ -121,8 +129,22 @@ function phoneAddress() {
 // ── 曲庫 ────────────────────────────────────────────────────────────────
 const t2s = loadT2S(path.join(ROOT, 'lib', 'zh_tw2s.txt'));
 
-// 雲端曲庫（data\muse.db）：沒有這個檔案就整個功能隱藏，不影響本機播放。
-const cloud = new CloudLibrary({ dbPath: path.join(DATA_DIR, 'muse.db'), cacheDir: path.join(DATA_DIR, 'cloud-song') });
+// 雲端曲庫（data\muse.db）：沒有這個檔案、或 Node 版本不支援 node:sqlite 時，
+// 整個功能停用，不影響本機播放。
+const cloud = CloudLibrary
+  ? new CloudLibrary({ dbPath: path.join(DATA_DIR, 'muse.db'), cacheDir: path.join(DATA_DIR, 'cloud-song') })
+  : {
+    available: false,
+    version: () => '',
+    countsReady: () => false,
+    categories: () => [],
+    singersInCategory: () => [],
+    countSingersInCategory: () => 0,
+    songsBySinger: () => [],
+    countSongsBySinger: () => 0,
+    getSongById: () => null,
+    ensurePlayable: async () => { throw new Error('cloud library disabled (Node.js too old)'); },
+  };
 
 // 雲端下載回來的歌放在這個資料夾（預設程式資料夾下的 songs\），並自動加進曲庫根目錄，
 // 使用者在 config 裡設定的其他位置不受影響。
