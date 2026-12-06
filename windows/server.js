@@ -33,11 +33,21 @@ function loadConfig() {
   const abs = (p) => (path.isAbsolute(p) ? p : path.resolve(ROOT, p));
   cfg.libraryRoots = (cfg.libraryRoots || []).map(abs);
   cfg.extraRoots = (cfg.extraRoots || []).map(abs);
+  // 預設的 songs\ 不存在就自動建立。只針對這個預設名稱：
+  // 使用者自己填的路徑（外接硬碟、NAS）不主動建立，避免在網路磁碟上亂建目錄。
+  const defaultSongs = path.join(ROOT, 'songs');
+  const usesDefaultSongs = cfg.libraryRoots.length === 0 || cfg.libraryRoots.includes(defaultSongs);
+  if (usesDefaultSongs && !fs.existsSync(defaultSongs)) {
+    try {
+      fs.mkdirSync(defaultSongs, { recursive: true });
+      console.log(`[config] created ${defaultSongs} — drop songs there`);
+    } catch (error) {
+      console.error('[config] cannot create songs folder:', error.message);
+    }
+  }
   if (cfg.libraryRoots.length === 0) {
-    const fallback = path.join(ROOT, 'songs');
-    fs.mkdirSync(fallback, { recursive: true });
-    cfg.libraryRoots = [fallback];
-    console.log(`[config] libraryRoots empty; using ${fallback} (drop songs there)`);
+    cfg.libraryRoots = [defaultSongs];
+    console.log(`[config] libraryRoots empty; using ${defaultSongs}`);
   }
   return cfg;
 }
@@ -853,6 +863,7 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
 
 
 
