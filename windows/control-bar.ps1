@@ -20,11 +20,18 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class MaidongWin {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
   [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int index, int value);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern int SetWindowRgn(IntPtr h, IntPtr rgn, bool redraw);
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
   [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
 }
 '@
@@ -91,20 +98,16 @@ $WS_EX_TOPMOST = 0x00000008
 $style = [MaidongWin]::GetWindowLong($hwnd, $GWL_STYLE)
 [MaidongWin]::SetWindowLong($hwnd, $GWL_STYLE, $style -band (-bnot ($WS_CAPTION -bor $WS_THICKFRAME))) | Out-Null
 
-# Edge 的 app 視窗會自己畫一條標題列（約 27 CSS px），它不吃 WS_CAPTION，
-# 所以把整個視窗往上移、讓那條被推到螢幕外，只露出真正的控制列。
-# $Height 是 CSS px（= bar.html 的版面高度），要換算成實體像素。
+# 標題列與邊框的實際尺寸不再用猜的 —— 先量視窗與客戶區的差，
+# 再把視窗裁成「只剩客戶區」（SetWindowRgn），邊框就不會被畫出來。
 $dpi = [MaidongWin]::GetDpiForWindow($hwnd)
 if (-not $dpi) { $dpi = 96 }
-$scale = $dpi / 96.0
 $barPx = [int]$Height
-$frameH = [int][math]::Round(27 * $scale)
-$winH = $barPx + $frameH
 
 $SWP_FRAMECHANGED = 0x0020
 $SWP_SHOWWINDOW = 0x0040
 $SWP_NOACTIVATE = 0x0010
-$HWND_TOPMOST = [IntPtr](-1)
+$HWND_TOPMOST = [IntPtr](-2)   # -2 = NOTOPMOST：影片視窗會蓋住底部那條 7px 邊框
 $flags = ($SWP_FRAMECHANGED -bor $SWP_SHOWWINDOW -bor $SWP_NOACTIVATE)
 
 $DWM_CORNER = 33
@@ -112,10 +115,46 @@ $DWM_BORDER = 34
 $noRound = 1
 $noBorder = [int]0x00000000   # 跟狀態列一樣的黑；COLOR_NONE 在這台機器上不生效
 
+# 先用暫定尺寸擺好，讓視窗完成建立
+[MaidongWin]::SetWindowPos($hwnd, $HWND_TOPMOST, $winX, $winY, $winW, ($barPx + 60), $flags) | Out-Null
+Start-Sleep -Milliseconds 400
+
+# 量：客戶區相對視窗的偏移與大小
+$wr = New-Object MaidongWin+RECT
+$cr = New-Object MaidongWin+RECT
+$pt = New-Object MaidongWin+POINT
+[MaidongWin]::GetWindowRect($hwnd, [ref]$wr) | Out-Null
+[MaidongWin]::GetClientRect($hwnd, [ref]$cr) | Out-Null
+[MaidongWin]::ClientToScreen($hwnd, [ref]$pt) | Out-Null
+$leftInset = $pt.X - $wr.Left
+$topInset = $pt.Y - $wr.Top
+$clientW = $cr.Right - $cr.Left
+$clientH = $cr.Bottom - $cr.Top
+$rightInset = ($wr.Right - $wr.Left) - $leftInset - $clientW
+$bottomInset = ($wr.Bottom - $wr.Top) - $topInset - $clientH
+
+# Chromium 的 app 視窗會在**客戶區裡面**再畫一條標題列（≈28 CSS px），
+# 它不是 Windows 的 WS_CAPTION，所以 GetClientRect 量不到（topInset 會是 0）。
+# 做法：整個視窗往上推一個標題列的高度，讓那條被推到螢幕外。
+$titleH = [int][math]::Round(28 * ($dpi / 96.0))
+Write-Host "[control-bar] insets L=$leftInset T=$topInset R=$rightInset B=$bottomInset client=${clientW}x${clientH} titleH=$titleH"
+
+# 視窗尺寸 = 標題列 + 剛好 barPx 高的內容量 + 底部邊框；位置對齊讓內容從 (winX,winY) 開始
+$winW = $bounds.Width + $leftInset + $rightInset
+$winH = $titleH + $barPx + $bottomInset
+$finalX = $winX - $leftInset
+$finalY = $winY - $titleH
+
+# 裁切區域：只保留「標題列以下、barPx 高」那塊（視窗座標）。
+# 這樣底部的視窗邊框完全不會被畫出來，影片從 winY+barPx 直接接上。
+$contentW = $winW - $leftInset - $rightInset
+
 # 置頂與 DWM 屬性都要「設定後再驗證」，太早設定會不生效（視窗還沒完全建立）。
-# 不管有沒有置頂成功都套用幾次，DWM 的圓角／邊框屬性常常第一次不生效。
+# 每次都用新的 region 手柄（SetWindowRgn 會接管手柄，重用同一個會失敗）。
 for ($i = 0; $i -lt 6; $i++) {
-  [MaidongWin]::SetWindowPos($hwnd, $HWND_TOPMOST, $winX, ($winY - $frameH), $winW, $winH, $flags) | Out-Null
+  [MaidongWin]::SetWindowPos($hwnd, $HWND_TOPMOST, $finalX, $finalY, $winW, $winH, $flags) | Out-Null
+  $r = [MaidongWin]::CreateRectRgn($leftInset, $titleH, ($leftInset + $contentW), ($titleH + $barPx))
+  [MaidongWin]::SetWindowRgn($hwnd, $r, $true) | Out-Null
   [MaidongWin]::DwmSetWindowAttribute($hwnd, $DWM_CORNER, [ref]$noRound, 4) | Out-Null
   [MaidongWin]::DwmSetWindowAttribute($hwnd, $DWM_BORDER, [ref]$noBorder, 4) | Out-Null
   Start-Sleep -Milliseconds 150
@@ -135,8 +174,9 @@ try {
   Write-Host "[control-bar] writing bar.pid failed: $($_.Exception.Message)"
 }
 
-Write-Host "[control-bar] ${winW}x$barPx (css $Height, frame $frameH, dpi $dpi) @ ($winX,$winY) topmost=$topmost"
+Write-Host "[control-bar] ${winW}x$barPx (bar $Height, insets $leftInset/$topInset/$rightInset/$bottomInset, dpi $dpi) @ ($finalX,$finalY) topmost=$topmost"
 if (-not $topmost) { exit 1 }
+
 
 
 

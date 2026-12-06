@@ -62,6 +62,7 @@ class MpvPlayer {
       '--keep-open=no',
       '--no-input-default-bindings',
       '--no-osd-bar',
+      '--ontop',
       '--volume=85',
       `--input-ipc-server=${this.pipe}`,
     ];
@@ -235,4 +236,5 @@ class MpvPlayer {
 }
 
 module.exports = { MpvPlayer };
+
 

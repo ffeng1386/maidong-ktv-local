@@ -287,23 +287,32 @@ function pickRandomSong(avoidId = null) {
   return list[Math.floor(Math.random() * list.length)];
 }
 
+/**
+ * 只有「設定」會被記住；播放 session（已點清單、正在播的公放歌）每次啟動都從乾淨的狀態開始。
+ * 這樣重開之後不會出現「上一輪的歌還掛在狀態列、但那首其實沒在播」的假象。
+ */
+const PERSISTED_KEYS = ['musicVolume', 'micVolume', 'vocalMode', 'autoNext', 'equalizer'];
+
 function loadState() {
+  state.queue = [];
+  state.randomId = null;
+  state.playing = false;
+  state.position = 0;
   try {
     const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
-    Object.assign(state, saved);
-    state.playing = false;            // 重開機後不自動播放
+    for (const key of PERSISTED_KEYS) {
+      if (saved[key] !== undefined) state[key] = saved[key];
+    }
     state.equalizer = { ...DEFAULT_EQ, ...(saved.equalizer || {}) };
-    // 佇列裡的歌可能已被刪除，過濾掉不存在的
-    state.queue = (state.queue || []).filter((s) => s && library.get(s.id));
-    // 上次在播的公放歌若已不存在就不要復原
-    if (state.randomId && !library.get(state.randomId)) state.randomId = null;
   } catch (_) { /* 第一次啟動 */ }
 }
 
 function saveState() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
+    const snapshot = {};
+    for (const key of PERSISTED_KEYS) snapshot[key] = state[key];
+    fs.writeFileSync(STATE_FILE, JSON.stringify(snapshot, null, 2), 'utf8');
   } catch (error) { console.error('[state] save failed', error.message); }
 }
 
@@ -801,6 +810,14 @@ const server = http.createServer(async (req, res) => {
       console.log('[server] no LAN IP — phone cannot connect; check Wi-Fi / Ethernet');
     }
     console.log(`[server] player page: http://localhost:${CONFIG.port}/tv   (this PC only)`);
+
+    // 啟動就直接進公放（與 Android 一致）：已點清單是空的 + autoNext → 隨機播一首本地歌。
+    // 想一開機保持安靜就設 "autoNext": false。
+    if (state.autoNext && !state.queue.length && !state.randomId) {
+      setTimeout(() => {
+        playRandom().catch((error) => console.error('[server] startup random failed:', error.message));
+      }, 600);
+    }
   });
 })();
 
