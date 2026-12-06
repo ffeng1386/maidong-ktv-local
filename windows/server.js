@@ -633,7 +633,7 @@ function serveStatic(res, filePath) {
     res.writeHead(200, {
       'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
       'Content-Length': stat.size,
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'no-store',   // 手機頁改版要立刻生效，別讓瀏覽器留舊版
     });
     fs.createReadStream(filePath).pipe(res);
   });
@@ -1053,6 +1053,7 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
 
 
 
