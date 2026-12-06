@@ -1,114 +1,319 @@
 # Maidong KTV — Windows 播放端
 
-Android 電視盒的替代方案：**播放器搬到 Windows**，後端（HTTP API）與手機點歌頁一起搬過來，
-所以手機點歌臺的操作方式完全不變。
+把 Android 電視盒那一套搬到 Windows：**後端 API + 手機點歌頁原封不動搬過來**，
+播放交給電腦上的播放器（mpv / VLC），或退回瀏覽器。
 
 - 手機點歌頁：`http://<這台電腦的區網 IP>:8765/`
-- 電腦播放頁：`http://localhost:8765/tv`（全螢幕播放，`start.bat` 會自動開）
-
-不需要 mpv / VLC，播放交給瀏覽器（Edge / Chrome 的 HTML5 `<video>`）。
+- 電腦畫面：**頂部一條狀態列 + 下面 16:9 影片區**
+- 手機不需要裝任何 App，同一個 Wi-Fi 打開網址就能點歌
 
 ---
 
-## 一、搬到另一台電腦（建議流程）
+## 一、系統需求
 
-**最省事**：直接下載 Release 裡的 `maidong-ktv-windows-v0.1.zip`，解壓到要跑的機器，
-把歌丟進 `songs\`（或改 `config.json` 指向大磁碟），雙擊 `start.bat` 即可。
-zip 內已附免安裝的 `runtime\node.exe`，**不必先裝 Node.js**。
+| 項目 | 需求 |
+|---|---|
+| 作業系統 | Windows 10 / 11 |
+| Node.js | **22 以上**（或把免安裝的 `node.exe` 放進 `runtime\`） |
+| 播放器 | mpv（建議）／ VLC（備援）／ 都不用（瀏覽器播放） |
+| 螢幕 | 建議 1920×1080；其他解析度會自動換算 |
 
-想自己從原始碼跑，才需要以下步驟：
+### ⚠️ mpv 要選「baseline」版本
 
-1. **安裝 Node.js LTS**（22 以上）：<https://nodejs.org/>
-   - 安裝時保持預設選項即可；裝完開一個新的 cmd 視窗打 `node -v` 確認。
-2. **複製整個 `windows` 資料夾**到新電腦（例如 `D:\MaidongKTV\windows`）。
-   - 不要複製 `config.json`、`data\`（那是這台機器的設定與佇列），
-     第一次啟動會自動用 `config.example.json` 生成。
-3. **把歌放進大容量的磁碟**，例如 `D:\KTV\songs\`（可再分子資料夾：`国语\`、`粤语\`…）。
-4. **編輯 `config.json`** 的 `libraryRoots`：
+mpv 官方 Windows build（shinchiro）現在預設發的是 `x86_64-v3`，**需要 AVX2**。
+像 **Intel Celeron N5105 / Jasper Lake（Tremont 核心）** 這種沒有 AVX 的 CPU，
+一啟動就會 `0xC000001D`（STATUS_ILLEGAL_INSTRUCTION）直接閃退。
 
-   ```json
-   {
-     "port": 8765,
-     "libraryRoots": ["D:\\KTV\\songs", "E:\\MV\\國語"],
-     "extraRoots": [],
-     "dataDir": "data",
-     "openBrowser": true
-   }
-   ```
+請下載**不帶 `-v3`** 的那個：
 
-   - 可以放多個根目錄（不同磁碟、外接硬碟、NAS 的 UNC 路徑如 `\\\\192.168.1.129\\NAS\\Video\\Maidong` 都行）。
-   - JSON 裡的反斜線要寫成 `\\`。
-   - 相對路徑會以程式所在資料夾為基準。
-5. **雙擊 `start.bat`**：會啟動後端並用 Edge 開全螢幕播放頁。
-6. 手機連同一個 Wi-Fi，打開 cmd 視窗顯示的 `http://192.168.x.x:8765/` 就能點歌。
+```
+https://github.com/shinchiro/mpv-winbuild-cmake/releases
+  → mpv-x86_64-<日期>-git-<hash>.7z        ✅  baseline（SSE2）
+  → mpv-x86_64-v3-<日期>-git-<hash>.7z     ❌  要 AVX2，舊 CPU 會閃退
+```
 
-## 二、播放引擎（mpv / VLC / 瀏覽器）
+解壓後把 `mpv.exe`（連同同目錄的 dll）放到 `windows\mpv\` 底下即可。
+Windows 11 內建的 `tar` 可以直接解 `.7z`：
 
-`config.json` 的 `player` 決定怎麼播：
+```powershell
+tar -xf mpv-x86_64-20261204-git-*.7z -C windows\mpv
+```
 
-- **`"auto"`（預設）**：找得到 mpv 就用 mpv，否則用 VLC，都沒有才退回瀏覽器
-- **`"mpv"`**：把 `mpv.exe` 放進 `windows\mpv\`（或設 `mpvPath`）。功能最完整：
-  可切音軌（`aid`）、可用**外部 MP3 伴奏**（`audio-file`）、幾乎所有容器/編碼都能吃
-- **`"vlc"`**：把 VLC 裝在預設路徑，或整個 VLC 資料夾放進 `windows\vlc\`。
-  可切音軌；外部 MP3 伴奏需 mpv
-- **`"browser"`**：不用外部程式，`/tv` 頁用 HTML5 `<video>` 播（限制最多：不能切音軌）
+程式會依序找：`config.mpvPath` → `windows\mpv\mpv.exe` → `C:\Program Files\mpv\` →
+`C:\Program Files\MPV Player\`（winget `shinchiro.mpv` 的安裝位置）。
 
-> 老 CPU 注意：新版 mpv（shinchiro build）在 Athlon 64 X2 這類 CPU 上會卡在啟動，
-> 這種機器請用 `"player": "vlc"`。
+---
 
-### 原唱 / 伴唱切換
+## 二、快速開始
 
-1. **雙音軌檔案**（同一 mp4 裡兩條音軌）：`player` 是 mpv 或 VLC 時，手機按「原唱／伴唱」
-   會切 `aid` / `audio_track`；`config.json` 可用 `audioTrackOriginal` / `audioTrackAccompany`
-   覆蓋預設的 1 / 2。
-2. **外部 MP3 伴奏**：把伴奏放在影片旁邊，**同檔名**：
+1. 把歌放進一個資料夾，例如 `H:\KTV\songs`（可再分子資料夾：`国语\`、`粤语\`…）
+2. 雙擊 **`start.bat`**
+3. 它會：
+   - 找 `runtime\node.exe`（免安裝）或系統的 `node`
+   - 在**同一個視窗**啟動後端（關掉視窗 = 停止播放端）
+   - 呼叫 `launch.ps1`：等後端就緒後，依播放模式開對應的視窗
+     - **mpv / VLC 模式** → 螢幕頂部開一條狀態列（`control-bar.ps1`）
+     - **browser 模式** → Edge 全螢幕開 `/tv`（`open-player.bat`）
+4. 手機連同一個 Wi-Fi，打開視窗裡印出的網址
 
-   ```
-   songs\張天賦 - 至少相擁沒錯.mp4   ← 影片（原唱）
-   songs\張天賦 - 至少相擁沒錯.mp3   ← 伴奏
-   ```
+第一次啟動會自動產生 `config.json`（由 `config.example.json` 複製），
+請把 `libraryRoots` 指向放歌的磁碟。
 
-   播放時選「伴唱」會以 `audio-file` 疊上 MP3（需 mpv）；選「原唱」則播影片原本的音軌。
+---
 
-## 三、歌的命名規則
+## 三、畫面版面
 
-`歌手 - 歌名.mp4`（中間是「空格-空格」）。例如：
+```
+┌──────────────────────────────────────────────────────────┐
+│ 歌手 - 歌名 0:31   ↻ Ⅱ ⏭  音量▬▬ 80  原唱 伴唱  佇列 0  手機點歌 http://192.168.1.135:8765/ │ ← 狀態列 48px
+├──────────────────────────────────────────────────────────┤
+│                                                          │
+│                影片區（16:9，左右自動補黑邊）              │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+   工作列（影片區只鋪「工作區」，不會蓋到工作列）
+```
 
-- `周杰倫 - 紅顏如霜.mp4` → 歌手 `周杰倫`、歌名 `紅顏如霜`
-- 子資料夾名稱含 `国语` / `粤语` / `英语` / `日语` / `韩语` 會自動標註語言
-- 沒有 ` - ` 的檔案整段當歌名，歌手留空（仍可搜尋）
+- 狀態列是**獨立的小視窗**，永遠置頂、無標題列、不進工作列與 Alt+Tab
+- 它會蓋在 mpv 上面，但兩者**不重疊**：影片從狀態列下方開始鋪
+- 狀態列高度由 `config.json` 的 `barHeight` 控制（CSS px）
+  - `"barHeight": 48` → 預設
+  - `"barHeight": 0` → 不要狀態列，影片鋪滿工作區
+- 狀態列上的「手機點歌」網址來自 `/api/v1/server`，每 30 秒更新一次
 
-支援 `.mp4 .mkv .avi .mov .m4v .mp3 .flac .wav`。
+### 狀態列上的控制
 
-> 相容性提醒：瀏覽器播放依賴系統解碼器，**H.264 的 mp4 最穩**。
-> 部分 `.mkv`（H.265/HEVC 或特殊音軌）在 Edge/Chrome 可能只有聲音或無法播放；
-> 遇到就先把檔案轉成 H.264 mp4。
+| 按鈕 | 動作 | API |
+|---|---|---|
+| ↻ | 重唱（回到 0 秒） | `POST /api/v1/player/actions {"action":"replay"}` |
+| ▶ / Ⅱ | 播放 / 暫停 | `{"action":"resume"}` / `{"action":"pause"}` |
+| ⏭ | 切歌 | `{"action":"next"}` |
+| 音量滑桿 | 只改 App 輸出音量，不動系統音量 | `PATCH /api/v1/player/audio {"musicVolume":0-100}` |
+| 原唱 / 伴唱 | 切換音軌（不會重播） | `PATCH /api/v1/player/audio {"vocalMode":"original"\|"accompany"}` |
+| ⏻ EXIT | 關閉整個播放端（播放器＋狀態列＋後端）。**要按兩次**：第一次變成「確定關閉?」，3 秒內再按一次才真的關 | `POST /api/v1/shutdown` |
 
-## 四、日常操作
+---
 
-- 新增或刪除歌之後：重開 `start.bat`，或 `curl -X POST http://localhost:8765/api/v1/library/rescan`
-- 播放頁快捷鍵：`空白`＝暫停/繼續、`N`＝下一首、`F`＝全螢幕
-- 佇列、音量、等化器設定存在 `data\state.json`
-- 手機點歌頁與 Android 版共用，介面 100% 相同
+## 四、播放引擎
 
-## 五、目前限制
+`config.json` 的 `player`：
 
-- 外部 MP3 伴奏只有 mpv 模式支援；VLC 只能切檔內音軌
-- **只支援本地歌曲**：雲端曲庫（`muse.db` 那 1 GB）與線上取址/解密的流程還沒搬到 Windows，
-  `config.json` 的 `museDb` 目前保留未用。
-- 麥克風混音、原唱/伴唱切軌、硬體等化器屬於電視盒端功能，Windows 版用系統音量與播放器控制。
-- 若要在區網外使用，請自行處理連接埠轉發與安全性（本服務沒有帳號驗證，只適合家用內網）。
+| 值 | 行為 | 說明 |
+|---|---|---|
+| `"auto"`（預設） | 有 mpv 用 mpv → 否則 VLC → 都沒有退回瀏覽器 | 建議 |
+| `"mpv"` | 只用 mpv | 功能最完整 |
+| `"vlc"` | 只用 VLC | 老 CPU 卡在 mpv 啟動時可用 |
+| `"browser"` | 不開外部播放器，`/tv` 用 HTML5 `<video>` | **不能切原唱／伴唱** |
 
-## 六、檔案結構
+| | mpv | VLC | 瀏覽器 |
+|---|---|---|---|
+| 切原唱／伴唱 | ✅（可疊外部 MP3 伴奏） | ✅（可疊，靠 `--input-slave`） | ❌ 沒 API |
+| 換歌速度 | 快（常駐行程） | 較慢（每首歌一個行程） | 快 |
+| 支援格式 | 幾乎全部 | 幾乎全部 | 看系統解碼器（H.264 mp4 最穩） |
+
+mpv 用 **JSON IPC**（具名管道 `\\.\pipe\maidong-mpv`）控制，VLC 用它內建的
+HTTP 介面（`127.0.0.1:8099`）。兩者都包成同一個介面，上層邏輯不分廠牌。
+
+---
+
+## 五、設定檔（`config.json`）
+
+| 鍵 | 預設 | 說明 |
+|---|---|---|
+| `port` | `8765` | HTTP 埠 |
+| `publicHost` | `""` | 指定要對外宣告的 IP；空白＝自動挑（見下） |
+| `libraryRoots` | `["songs"]` | 曲庫根目錄，可多個（本機磁碟、外接硬碟、NAS 的 UNC 路徑） |
+| `extraRoots` | `[]` | 次要根目錄（跟 `libraryRoots` 合併掃描） |
+| `player` | `"auto"` | 播放引擎，見上一節 |
+| `autoNext` | `true` | 自然播完是否自動續播；`false` = 手動模式（播完停在待機） |
+| `barHeight` | `48` | 頂部狀態列高度（CSS px）；`0` = 不要狀態列 |
+| `mpvPath` | `mpv\mpv.exe` | mpv 路徑（相對＝以程式目錄為基準） |
+| `mpvFullscreen` | `true` | `true` = 由程式算好影片區大小；`false` = 交還 mpv 自己決定 |
+| `mpvBorderless` | `true` | 無邊框 |
+| `mpvOsc` | `false` | 是否顯示 mpv 內建控制列（平常不需要） |
+| `vlcPath` | `vlc\vlc.exe` | VLC 路徑 |
+| `vlcPort` | `8099` | VLC HTTP 介面埠 |
+| `vlcPassword` | `"maidong"` | VLC HTTP 介面密碼 |
+| `vlcFullscreen` | `true` | VLC 是否全螢幕 |
+| `audioTrackOriginal` | `1` | 原唱音軌 id |
+| `audioTrackAccompany` | `2` | 伴唱音軌 id |
+| `dataDir` | `"data"` | 狀態檔目錄（`state.json`） |
+
+### 自動挑 IP 的規則
+
+`songs` / `publicHost` 空白時，程式會：
+
+1. 排除名稱像虛擬網卡的（`vEthernet`、`WSL`、`Hyper-V`、`VMware`、`VirtualBox`、`Docker`、`Tailscale`…）
+2. 排除 `169.254.*`（APIPA，代表沒拿到 DHCP）
+3. 偏好 `192.168.x.x`（+50）→ `10.x.x.x`（+40）→ `172.16–31.x.x`（+10）
+
+挑錯的話直接設 `"publicHost": "192.168.1.135"` 固定它。
+
+---
+
+## 六、曲庫與檔名規則
+
+### 檔名
+
+```
+歌手 - 歌名.mp4
+```
+
+- 以 ` - `（空格、減號、空格）切開，前面是歌手、後面是歌名
+- 沒有分隔符 → 整段當歌名、歌手留空（仍可搜尋）
+- 支援：`.mp4 .mkv .avi .mov .m4v .mp3 .flac .wav`
+- 子資料夾名稱含 `国语`/`粤语`/`英语`/`日语`/`韩语` 會自動標註語言
+
+### 版本標記與伴奏（下載站常見命名）
+
+```
+周柏豪 - 純粹想哭_KTV_withMV.mp4     ← 主檔（影片）
+周柏豪 - 純粹想哭_純伴奏.mp3          ← 同一首的伴奏
+```
+
+- 「`_`」之後視為版本標記：`KTV`、`withMV`、`noMV`、`aligned`、`trimmed`、`雙軌`、`1080p`…
+  **不會**進歌名
+- 同一資料夾、同歌手、同歌名的檔案會**分組**：影片優先當主檔，伴奏音軌掛上去
+  → 不會出現「純伴奏」這種獨立歌曲
+- 只有伴奏、沒有主檔時仍會列為一首（可以唱伴唱）
+
+### 繁簡搜尋
+
+繁→簡字表（`lib/zh_tw2s.txt`，OpenCC 精簡版，約 3,200 對）：
+- 雲端關鍵字會先轉簡體再查
+- 本地檔名做雙向寬鬆比對
+
+### NAS / 多根目錄
+
+```json
+"libraryRoots": [
+  "H:\\KTV\\songs",
+  "\\\\192.168.1.129\\NAS\\Video\\Maidong"
+]
+```
+
+> ⚠️ 掃描是同步的：NAS 離線時 Windows 解析 UNC 會卡約 20 秒才失敗，
+> 這段時間服務還沒開始監聽。放 NAS 的話請確定機器常開。
+
+新增／刪除檔案後：重開 `start.bat`，或
+`curl -X POST http://localhost:8765/api/v1/library/rescan`。
+
+---
+
+## 七、切歌與公放（與 Android 版一致）
+
+| 情況 | 行為 |
+|---|---|
+| 已點清單還有歌 | 播下一首 |
+| 在**最後一首**按切歌 | 進**公放**：隨機播一首本地歌 |
+| 自然播完、清單空了 | 進公放 |
+| 公放中按切歌 | 換下一首隨機歌 |
+| 公放中有人點歌 | **立刻打斷**，切到剛點的那首 |
+| `autoNext: false`（手動模式） | 自然播完 → 停在待機 |
+
+- **公放歌曲不進已點清單**（`queueSize` 不會增加），跟點歌清單完全獨立
+- `state.json` 會記住上次的已點清單，重開後還在（但不會自動播放）
+- 隨機挑歌會盡量避開剛播完的那首
+
+---
+
+## 八、原唱 / 伴唱
+
+有兩種檔案可以切：
+
+1. **雙音軌影片**（同一個 mp4 裡兩條音軌）→ 直接切音軌
+2. **影片 + 旁邊同檔名的 `_純伴奏.mp3`** → 伴奏當第 3 條音軌載入，再切過去
+
+**切換不會重播**（不會回到 0 秒）。實作方式：
+- 開檔時**一律**把伴奏載進來（mpv 用 `audio-add`、VLC 用 `--input-slave`）
+- 切換只送「選哪條音軌」的指令
+- 音軌 id 可用 `audioTrackOriginal` / `audioTrackAccompany` 覆蓋預設的 1 / 2
+
+> 檔案既沒有第二音軌、旁邊也沒有伴奏 mp3 時，切換不會有變化（檔案裡真的只有一條聲音）。
+
+---
+
+## 九、HTTP API
+
+播放端刻意跟 Android 版的 `LocalRemoteServer` 對齊，所以手機頁可以直接共用。
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| GET | `/api/v1/state` | 目前狀態：`playing` / `position` / `current` / `next` / `queueSize` / `random` / `restartToken` / `musicVolume` / `vocalMode` / `equalizer` / `mode` |
+| GET | `/api/v1/server` | 這台機器是誰：`host` / `address` / `phoneUrl` / `mode` / `interfaces` |
+| GET | `/api/v1/songs?q=&page=&pageSize=` | 搜尋本地曲庫 |
+| GET | `/api/v1/hot?page=&pageSize=` | 首頁列表 |
+| GET/POST | `/api/v1/queue` | 取已點清單 / 點歌（`{"songId":"..."}`） |
+| DELETE | `/api/v1/queue/:id` | 從清單移除 |
+| PATCH | `/api/v1/queue/:id` | 置頂 |
+| POST | `/api/v1/player/actions` | `pause` / `resume` / `next` / `prev` / `replay` / `stop` |
+| PATCH | `/api/v1/player/audio` | `musicVolume` / `vocalMode` |
+| PATCH | `/api/v1/player/equalizer` | `enabled` / `preset` / `levels` |
+| POST | `/api/v1/library/rescan` | 重新掃描曲庫 |
+| POST | `/api/v1/shutdown` | 關閉播放端：停播放器 → 關狀態列視窗（依 `bar.pid`）→ 後端結束 |
+| POST | `/api/v1/player/events` | `/tv` 回報 `ended` / `time`（瀏覽器模式用） |
+| GET | `/media/:id` | 影片串流（支援 Range） |
+| GET | `/` | 手機點歌頁 |
+| GET | `/tv` | 播放頁（瀏覽器模式） |
+| GET | `/bar` | 頂部狀態列頁面 |
+
+**沒有任何認證**，只適合家用內網。
+
+---
+
+## 十、疑難排解
+
+| 現象 | 原因 / 處理 |
+|---|---|
+| 手機連不上、電腦可以 | 手機跟電腦不同網段；或路由器開「AP 隔離／訪客網路」。狀態列上的 IP 必須是手機打得開的那個 |
+| 狀態列顯示「未取得區網 IP」 | 這台電腦沒拿到 DHCP；或 `publicHost` 設錯 |
+| 8765 被佔用 | 舊的播放端還開著；`netstat -ano \| findstr :8765` 找 PID 後關掉 |
+| mpv 一閃就退 | 抓到 `v3` 版本了，換 baseline build（見第一節） |
+| mpv 起來很慢 | 低階 CPU 冷啟動 100MB+ 的 mpv 要十幾秒，程式最多等 30 秒 |
+| 狀態列被遮住 / 有白框 | 狀態列會強制置頂並關掉 Win11 圓角與邊框；若被其他置頂程式蓋住，先關掉那個程式 |
+| 切歌沒反應（音樂繼續播） | 舊版 bug，已修；請確認跑的是最新版 |
+| 點歌後沒聲音 | `player` 是 `"browser"` 時要靠 `/tv` 頁面播放，Edge 需要允許自動播放 |
+| 曲庫少歌 | 檔名不是 `歌手 - 歌名`；或檔案格式不在支援清單；或根目錄填錯 |
+
+---
+
+## 十一、檔案結構
 
 ```
 windows/
-├─ start.bat              # 啟動器（後端 + 全螢幕播放頁）
-├─ server.js              # HTTP 服務：靜態頁 + API + 影片串流(Range)
-├─ config.example.json    # 設定範本（首次啟動會複製成 config.json）
-├─ lib/library.js         # 本地曲庫掃描 / 繁簡搜尋
-├─ lib/zh_tw2s.txt        # OpenCC 繁→簡單字表
-└─ public/
-   ├─ mobile/             # 手機點歌頁（與 Android 版同一份）
-   └─ tv.html             # 電腦播放頁
+├─ start.bat            # 啟動器（找 node → launch.ps1 → 這裡跑後端）
+├─ launch.ps1           # 等後端就緒，依播放模式開狀態列或全螢幕頁
+├─ control-bar.ps1      # 把 /bar 開成「頂部、置頂、無邊框」的小視窗
+├─ open-player.bat      # 瀏覽器模式用：Edge kiosk 開 /tv
+├─ screen-size.ps1      # 問 Windows 主螢幕工作區與 DPI
+├─ server.js            # HTTP 服務：靜態頁 + API + 影片串流(Range) + 播放編排
+├─ config.example.json  # 設定範本（首次啟動複製成 config.json）
+├─ lib/
+│  ├─ library.js        # 本地曲庫：掃描、檔名解析、繁簡搜尋、路徑邊界檢查
+│  ├─ player-mpv.js     # mpv（JSON IPC over named pipe）
+│  ├─ player-vlc.js     # VLC（每首歌一個行程 + 內建 HTTP 介面）
+│  └─ zh_tw2s.txt       # OpenCC 繁→簡單字表
+├─ public/
+│  ├─ mobile/           # 手機點歌頁（與 Android 版同一份）
+│  ├─ tv.html           # 播放頁 / 狀態看板（瀏覽器模式實際播放）
+│  └─ bar.html          # 頂部狀態列頁面
+└─ mpv/                 # （自備）mpv.exe，建議放 baseline build
 ```
+
+---
+
+## 十一點五、程式碼慣例
+
+- **程式碼裡的字串一律英文**（console.log、錯誤訊息、API 回應、內部標籤），因為 Windows 主控台
+  遇到中文會變亂碼；只有**註解**與**介面顯示文字**（public/ 底下的 HTML）可以是中文。
+- 例外（保留中文當資料用）：lib/library.js 的檔名比對詞表、language 標籤、
+  qualizer.preset 的預設名稱 —— 這些是跟手機頁共用的協議值。
+
+## 十二、目前限制
+
+- **只支援本地歌曲**：雲端曲庫（`muse.db`）與線上取址尚未搬到 Windows
+- 麥克風混音、硬體等化器屬電視盒端功能；Windows 版用系統音量
+- 瀏覽器模式不能切原唱／伴唱
+- 狀態列是瀏覽器視窗，第一次啟動會多花 1～2 秒
+- 沒有帳號驗證，請只在內網使用
+
