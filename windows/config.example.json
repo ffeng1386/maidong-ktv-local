@@ -19,5 +19,11 @@
   "audioTrackOriginal": 1,
   "audioTrackAccompany": 2,
   "dataDir": "data",
-  "cloudDownloadDir": "songs"
+  "cloudDownloadDir": "songs",
+  "windowMode": "mini",
+  "miniWidth": 640,
+  "miniHeight": 480,
+  "miniX": "",
+  "miniY": ""
 }
+

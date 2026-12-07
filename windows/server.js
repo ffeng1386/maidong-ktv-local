@@ -85,10 +85,35 @@ const MIME = {
  */
 const VIRTUAL_ADAPTER = /(vethernet|wsl|hyper-?v|virtualbox|vmware|vmnet|docker|container|tailscale|zerotier|wireguard|loopback|bluetooth|hamachi|radmin|npcap)/i;
 
+/**
+ * 有「預設路由」的那張網卡的本機位址（= 真正有對外網路的網卡）。
+ * 一台機器可能同時有 Wi-Fi 和有線、兩個都是 192.168.1.x，
+ * 光看 IP 長相分不出哪個才是手機該連的，用路由表最準。
+ */
+let defaultRouteCache;
+function defaultRouteAddress() {
+  if (defaultRouteCache !== undefined) return defaultRouteCache;
+  defaultRouteCache = null;
+  try {
+    const out = execFileSync('route', ['print', '-4'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    for (const line of out.split(/\r?\n/)) {
+      const parts = line.trim().split(/\s+/);
+      // 0.0.0.0  0.0.0.0  192.168.1.1  192.168.1.138  25
+      if (parts.length >= 5 && parts[0] === '0.0.0.0' && parts[1] === '0.0.0.0'
+        && /^\d+\.\d+\.\d+\.\d+$/.test(parts[3])) {
+        defaultRouteCache = parts[3];
+        break;
+      }
+    }
+  } catch (_) { /* 沒有 route 指令就算了，退回原本的啟發式 */ }
+  return defaultRouteCache;
+}
+
 function lanScore(name, address) {
   const [a, b] = address.split('.').map(Number);
   let score = 0;
   if (VIRTUAL_ADAPTER.test(name)) score -= 100;
+  if (address === defaultRouteAddress()) score += 200;        // 有對外網路的那張優先
   if (a === 192 && b === 168) score += 50;                    // 家用／小型辦公室最常見
   else if (a === 10) score += 40;
   else if (a === 172 && b >= 16 && b <= 31) score += 10;      // 私有網段，但常被 WSL/Docker 佔用
@@ -150,13 +175,14 @@ const cloud = CloudLibrary
 // 使用者在 config 裡設定的其他位置不受影響。
 const CLOUD_DOWNLOAD_DIR = path.resolve(ROOT, CONFIG.cloudDownloadDir || 'songs');
 const libraryRoots = CONFIG.libraryRoots.concat(CONFIG.extraRoots || []);
-if (cloud.available && !libraryRoots.includes(CLOUD_DOWNLOAD_DIR)) {
+// songs\ 一律當曲庫根目錄（不管雲端曲庫可不可用）—— 「預設把歌放這裡」就是這個約定
+if (!libraryRoots.includes(CLOUD_DOWNLOAD_DIR)) {
   try {
     fs.mkdirSync(CLOUD_DOWNLOAD_DIR, { recursive: true });
     libraryRoots.push(CLOUD_DOWNLOAD_DIR);
-    console.log(`[cloud] downloads -> ${CLOUD_DOWNLOAD_DIR}`);
+    console.log(`[library] songs dir: ${CLOUD_DOWNLOAD_DIR}`);
   } catch (error) {
-    console.error('[cloud] cannot create download dir:', error.message);
+    console.error('[library] cannot create songs dir:', error.message);
   }
 }
 const library = new Library(libraryRoots, t2s);
@@ -280,6 +306,8 @@ const mpv = new MpvPlayer({
   borderless: CONFIG.mpvBorderless !== false,
   osc: CONFIG.mpvOsc === true,
   windowRect: null,
+  // mini 模式（小視窗）不要置頂，不然會蓋住桌面其他程式
+  onTop: String(CONFIG.windowMode || 'mini').toLowerCase() !== 'mini',
 });
 const vlc = new VlcPlayer({
   exe: VLC_EXE,
@@ -301,6 +329,7 @@ const engines = {
     setVolume: (v) => mpv.setVolume(v),
     setAudioTrack: (id) => mpv.setAudioTrack(id),
     setSubtitleVisible: (visible) => mpv.setSubtitleVisible(visible),
+    setOntop: (on) => mpv.setOntop(on),
     addSubtitle: (file) => mpv.addSubtitle(file),
     status: () => mpv.status(),
     stop: () => mpv.stop(),
@@ -317,6 +346,7 @@ const engines = {
     // VLC 的 HTTP 介面沒有單純的字幕開關；記在 state 裡但不生效（mpv 才有）
     setSubtitleVisible: async () => {},
     addSubtitle: async () => {},
+    setOntop: async () => {},
     status: async () => {
       const st = await vlc.status();
       if (!st) return null;
@@ -339,8 +369,15 @@ async function initEngine() {
   if (PLAYER_MODE === 'browser') { engineKind = 'browser'; return; }
   if (PLAYER_MODE === 'mpv' || PLAYER_MODE === 'auto') {
     if (mpv.available) {
-      try { await mpv.start(); engine = engines.mpv; engineKind = 'mpv'; console.log(`[player] mode: mpv (${MPV_EXE})`); return; }
-      catch (error) { console.log(`[player] mpv unavailable: ${error.message}`); }
+      try {
+        await mpv.start();
+        engine = engines.mpv;
+        engineKind = 'mpv';
+        // mpv 的 sub-visibility 預設是 true，這裡先關掉，等使用者按 CC 才開
+        await mpv.setSubtitleVisible(state.subtitleVisible).catch(() => {});
+        console.log(`[player] mode: mpv (${MPV_EXE})`);
+        return;
+      } catch (error) { console.log(`[player] mpv unavailable: ${error.message}`); }
     } else {
       console.log(`[player] mpv not found: ${MPV_EXE}`);
     }
@@ -599,7 +636,6 @@ async function syncPlayer() {
   state.duration = typeof st.length === 'number' ? st.length : 0;
   if (st.state === 'playing') state.playing = true;
   else if (st.state === 'paused') state.playing = false;
-  if (typeof st.subtitleVisible === 'boolean') state.subtitleVisible = st.subtitleVisible;
 }
 setInterval(() => { syncPlayer().catch(() => {}); }, 1000);
 
@@ -803,6 +839,7 @@ async function handleApi(req, res, url) {
       mode: engineKind,
       restartToken: state.restartToken || 0,
       subtitleVisible: state.subtitleVisible !== false,
+      windowMode: String(CONFIG.windowMode || 'mini').toLowerCase(),
       server: 'windows',
     });
   }
@@ -999,7 +1036,35 @@ async function handleApi(req, res, url) {
     return json(res, { ok: true, playing: state.playing });
   }
 
+  // 視窗模式切換（full ↔ mini）：改 config、重開狀態列、調整 mpv 的置頂與位置
+  // 視窗模式切換（full ↔ mini）：只搬現有視窗，不關掉重開
+  if (pathname === '/api/v1/window/mode' && req.method === 'POST') {
+    const body = await readBody(req);
+    const mode = String(body.mode || '').toLowerCase() === 'mini' ? 'mini' : 'full';
+    CONFIG.windowMode = mode;
+    try {
+      const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+      raw.windowMode = mode;
+      fs.writeFileSync(CONFIG_FILE, JSON.stringify(raw, null, 2), 'utf8');
+    } catch (error) {
+      console.error('[window] cannot persist mode:', error.message);
+    }
+    if (engine && engine.setOntop) await engine.setOntop(mode !== 'mini').catch(() => {});
+    let detail = '';
+    try {
+      detail = execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
+        '-File', path.join(ROOT, 'window-mode.ps1'), '-Mode', mode],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000, cwd: ROOT }) || '';
+      console.log(`[window] switch -> ${mode}\n${detail.trim()}`);
+    } catch (error) {
+      console.error('[window] switch failed:', error.message);
+      return json(res, { ok: false, error: error.message }, 500);
+    }
+    return json(res, { ok: true, mode });
+  }
+
   // CC 字幕開關
+
   if (pathname === '/api/v1/player/subtitle' && req.method === 'POST') {
     const body = await readBody(req);
     state.subtitleVisible = body.visible !== false;
@@ -1167,6 +1232,11 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
+
+
+
+
 
 
 

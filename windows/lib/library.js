@@ -128,6 +128,7 @@ function analyzeName(fileName) {
   // 「_」之後一律視為版本標記：周柏豪 - 純粹想哭_KTV_withMV
   const parts = base.split('_').map((s) => s.trim()).filter(Boolean);
   const head = parts.shift() || base;
+  const modsRaw = parts.slice();               // 保留原大小寫，顯示在標題用
   const mods = parts.map((s) => s.toLowerCase());
   const lowerHead = head.toLowerCase();
 
@@ -157,7 +158,18 @@ function analyzeName(fileName) {
   }
 
   title = stripNoiseTail(title) || title;
-  return { singer, title, mods, accompaniment, vocal };
+  return { singer, title, mods, modsRaw, accompaniment, vocal };
+}
+
+/**
+ * 版本簽章：把 _KTV / _withMV / _aligned / _1080 這類標記當成「不同版本」，
+ * 但排除伴奏／原唱這種「同一版本的不同音軌」標記。
+ */
+function versionSignature(info) {
+  return (info.mods || [])
+    .filter((m) => !ACCOMPANIMENT_TOKENS.has(m) && !VOCAL_TOKENS.has(m))
+    .sort()
+    .join('+');
 }
 
 /** 相容舊介面：只取歌手／歌名。 */
@@ -187,32 +199,31 @@ class Library {
 
   /** 重新掃描所有根目錄，回傳歌曲數。 */
   scan() {
-    const grouped = new Map();          // 群組鍵 → 這首歌的所有候選檔案
+    const files = [];                    // 每個檔案都是一首歌，不做任何合併
     for (const root of this.roots) {
       const abs = path.resolve(root);
       if (!fs.existsSync(abs)) continue;
-      this.#walk(abs, abs, grouped);
+      this.#walk(abs, abs, files);
     }
-    this.songs = this.#buildSongs(grouped);
+    this.songs = this.#buildSongs(files);
     return this.songs.length;
   }
 
-  /** 走訪目錄，把檔案依「同目錄 + 同歌名 + 同歌手」分組。 */
-  #walk(dir, root, grouped) {
+  /** 走訪目錄，把每個支援的檔案收進清單。 */
+  #walk(dir, root, files) {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) { this.#walk(full, root, grouped); continue; }
+      if (entry.isDirectory()) { this.#walk(full, root, files); continue; }
       const ext = path.extname(entry.name).toLowerCase();
-      if (!AUDIO_EXT.has(ext)) continue;
+      // 只收影片：mp3 / flac / wav 這些音訊檔（含純伴奏）不列進曲庫
+      if (!VIDEO_EXT.has(ext)) continue;
 
       const info = analyzeName(entry.name);
       const rel = path.relative(root, full).split(path.sep).join('/');
-      const key = [dir, info.singer, info.title].join('\u0000');
-      if (!grouped.has(key)) grouped.set(key, []);
-      grouped.get(key).push({
+      files.push({
         full,
         rel,
         ext,
@@ -225,28 +236,32 @@ class Library {
   }
 
   /** 每個群組挑一個主檔，伴奏音軌掛成 accompaniment。 */
-  #buildSongs(grouped) {
+  /** 一個檔案 = 一首歌（不合併、不去重）。 */
+  #buildSongs(files) {
     const songs = [];
-    for (const candidates of grouped.values()) {
-      const main = candidates.filter((c) => !c.accompaniment).sort((a, b) => fileScore(b) - fileScore(a))[0];
-      const accompaniment = candidates
-        .filter((c) => c.accompaniment)
-        .sort((a, b) => fileScore(b) - fileScore(a))[0];
-      const primary = main || accompaniment;
-      if (!primary) continue;
-      // 只有伴奏、沒有主檔時，這首仍可播（只是沒有原唱）
-      const attached = main ? accompaniment : null;
-
+    const used = new Set();
+    for (const file of files) {
+      let id = 'local:' + file.rel;
+      // 同一個 rel 出現在兩個根目錄時才會有衝突，補個序號避免撞 id
+      if (used.has(id)) {
+        let n = 2;
+        while (used.has(`${id}#${n}`)) n++;
+        id = `${id}#${n}`;
+      }
+      used.add(id);
       songs.push({
-        id: 'local:' + primary.rel,
-        title: primary.title || primary.rel,
-        singer: primary.singer,
-        language: primary.language,
+        id,
+        // 版本標記顯示在標題上，不然同一首歌的多個檔案看起來一模一樣
+        title: (file.modsRaw && file.modsRaw.length)
+          ? `${file.title || file.rel} (${file.modsRaw.join(' ')})`
+          : (file.title || file.rel),
+        singer: file.singer,
+        language: file.language,
         category: 'local',
         remote: false,
-        ext: primary.ext,
-        accompaniment: attached ? attached.rel : null,
-        size: primary.size,
+        ext: file.ext,
+        accompaniment: null,
+        size: file.size,
       });
     }
     songs.sort((a, b) => a.title.localeCompare(b.title, 'zh-Hant'));
@@ -298,4 +313,8 @@ class Library {
 }
 
 module.exports = { Library, loadT2S, toSimplified, looseIncludes, parseName, analyzeName, isInside };
+
+
+
+
 

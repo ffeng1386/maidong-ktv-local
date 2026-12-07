@@ -1,17 +1,14 @@
-# 把控制列開成「貼在螢幕底部、無標題列、永遠置頂」的小視窗。
-# 由 launch.ps1 呼叫（在 mpv/VLC 原生播放模式下使用）。
+﻿# 把控制列開成「貼在螢幕頂端、無標題列」的小視窗。
+# 由 launch.ps1 呼叫（在 mpv 原生播放模式下使用）。
 param([int]$Height = 0)
 
-# 沒指定就以 config.json 的 barHeight 為準（跟 server.js 算影片區時用的值一致）
-if (-not $Height) {
-  $cfgPath = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'config.json'
-  if (Test-Path $cfgPath) {
-    try {
-      $cfgHeight = (Get-Content $cfgPath -Raw | ConvertFrom-Json).barHeight
-      if ($cfgHeight -ne $null) { $Height = [int]$cfgHeight }
-    } catch { }
-  }
+# 讀 config.json：狀態列高度、以及 full / mini 兩種視窗模式
+$cfg = $null
+$cfgPath = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'config.json'
+if (Test-Path $cfgPath) {
+  try { $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json } catch { }
 }
+if (-not $Height -and $cfg -and $null -ne $cfg.barHeight) { $Height = [int]$cfg.barHeight }
 if (-not $Height) { $Height = 48 }
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -38,11 +35,32 @@ public static class MaidongWin {
 
 [MaidongWin]::SetProcessDPIAware() | Out-Null
 
-$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-$winW = $bounds.Width
-# 狀態列貼在螢幕**最上面**（下面那條通常要留給視窗本身的工作列）
-$winX = $bounds.X
-$winY = $bounds.Y
+$barPx = [int]$Height
+if (-not $barPx) { $barPx = 48 }
+$screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+
+# 狀態列**永遠**全寬貼在螢幕頂端；只有 mpv 影片視窗在 full / mini 之間變大小。
+$mode = 'mini'
+if ($cfg -and $cfg.windowMode) { $mode = [string]$cfg.windowMode }
+$areaX = $screen.X
+$areaY = $screen.Y
+$areaW = $screen.Width
+if ($mode -eq 'mini') {
+  $videoW = if ($cfg -and $cfg.miniWidth) { [int]$cfg.miniWidth } else { 640 }
+  $videoH = if ($cfg -and $cfg.miniHeight) { [int]$cfg.miniHeight } else { 480 }
+  $videoX = if ($cfg -and "$($cfg.miniX)" -ne '') { [int]$cfg.miniX } else { $screen.X + 40 }
+  $videoY = if ($cfg -and "$($cfg.miniY)" -ne '') { [int]$cfg.miniY } else { $screen.Y + $barPx + 40 }
+} else {
+  $videoX = $screen.X
+  $videoY = $screen.Y + $barPx
+  $videoW = $screen.Width
+  $videoH = $screen.Height - $barPx
+}
+Write-Host "[control-bar] mode=$mode bar=($areaX,$areaY) ${areaW} video=($videoX,$videoY) ${videoW}x${videoH}"
+
+$winW = $areaW
+$winX = $areaX
+$winY = $areaY
 
 $browsers = @(
   "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
@@ -102,7 +120,7 @@ $style = [MaidongWin]::GetWindowLong($hwnd, $GWL_STYLE)
 # 再把視窗裁成「只剩客戶區」（SetWindowRgn），邊框就不會被畫出來。
 $dpi = [MaidongWin]::GetDpiForWindow($hwnd)
 if (-not $dpi) { $dpi = 96 }
-$barPx = [int]$Height
+# $barPx 已在上面定義
 
 $SWP_FRAMECHANGED = 0x0020
 $SWP_SHOWWINDOW = 0x0040
@@ -140,7 +158,7 @@ $titleH = [int][math]::Round(28 * ($dpi / 96.0))
 Write-Host "[control-bar] insets L=$leftInset T=$topInset R=$rightInset B=$bottomInset client=${clientW}x${clientH} titleH=$titleH"
 
 # 視窗尺寸 = 標題列 + 剛好 barPx 高的內容量 + 底部邊框；位置對齊讓內容從 (winX,winY) 開始
-$winW = $bounds.Width + $leftInset + $rightInset
+$winW = $areaW + $leftInset + $rightInset
 $winH = $titleH + $barPx + $bottomInset
 $finalX = $winX - $leftInset
 $finalY = $winY - $titleH
@@ -176,14 +194,14 @@ try {
 # 把 mpv 視窗擺到狀態列下方、鋪滿剩下的工作區。
 # 不在 Node 那邊算：Node 拿到的螢幕尺寸會被 DPI 虛擬化（實測 1920x1020 變成 1536x816），
 # 這裡跟狀態列同一個行程環境，座標才是實體像素。
-$videoTop = $bounds.Y + $barPx
-$videoH = $bounds.Height - $barPx
+$videoTop = $videoY
+# $videoH 已在上面算好
 for ($i = 0; $i -lt 20; $i++) {
   $mpvProc = Get-Process mpv -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($mpvProc -and $mpvProc.MainWindowHandle -ne [IntPtr]::Zero) {
     [MaidongWin]::SetWindowPos($mpvProc.MainWindowHandle, [IntPtr](-1),
-      $bounds.X, $videoTop, $bounds.Width, $videoH, 0x0040) | Out-Null
-    Write-Host "[control-bar] mpv window -> ($($bounds.X),$videoTop) $($bounds.Width)x$videoH"
+      $videoX, $videoTop, $videoW, $videoH, 0x0040) | Out-Null
+    Write-Host "[control-bar] mpv window -> ($videoX,$videoTop) ${videoW}x${videoH}"
     break
   }
   Start-Sleep -Milliseconds 250
@@ -191,6 +209,7 @@ for ($i = 0; $i -lt 20; $i++) {
 
 Write-Host "[control-bar] ${winW}x$barPx (bar $Height, insets $leftInset/$topInset/$rightInset/$bottomInset, dpi $dpi) @ ($finalX,$finalY) topmost=$topmost"
 if (-not $topmost) { exit 1 }
+
 
 
 

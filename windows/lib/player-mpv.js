@@ -24,13 +24,14 @@ class MpvPlayer {
    * @param {boolean} [options.borderless] 無邊框
    * @param {boolean} [options.osc]      顯示 mpv 內建控制列（預設關，控制交給手機頁）
    */
-  constructor({ exe, pipeName = 'maidong-mpv', onEnd = null, fullscreen = true, borderless = true, osc = false, windowRect = null }) {
+  constructor({ exe, pipeName = 'maidong-mpv', onEnd = null, fullscreen = true, borderless = true, osc = false, windowRect = null, onTop = true }) {
     this.exe = exe;
     this.pipe = `\\\\.\\pipe\\${pipeName}`;
     this.onEnd = onEnd;
     this.fullscreen = fullscreen;
     this.borderless = borderless;
     this.osc = osc;
+    this.onTop = onTop;   // mini 模式不要置頂，免得蓋住別的視窗
     // 有給範圍就「無邊框鋪滿指定矩形」，而不是用 --fullscreen。
     // 全螢幕獨佔會讓其他視窗（控制列）畫不上去。
     this.windowRect = windowRect;
@@ -63,7 +64,7 @@ class MpvPlayer {
       '--no-input-default-bindings',
       '--no-osd-bar',
       '--sub-auto=no',
-      '--ontop',
+      ...(this.onTop ? ['--ontop'] : []),
       '--no-auto-window-resize',   // 不要在載入影片時自己改視窗大小（會蓋掉 control-bar.ps1 擺好的位置）
       '--volume=85',
       `--input-ipc-server=${this.pipe}`,
@@ -208,6 +209,11 @@ class MpvPlayer {
     return this.command(['sub-add', file, 'select']).catch(() => {});
   }
 
+  /** 置頂開關（mini 模式要關掉，免得蓋住其他視窗）。 */
+  async setOntop(on) {
+    return this.setProperty('ontop', !!on).catch(() => {});
+  }
+
   /** 顯示／隱藏字幕（CC 開關）。 */
   async setSubtitleVisible(visible) {
     return this.setProperty('sub-visibility', !!visible).catch(() => {});
@@ -260,6 +266,8 @@ class MpvPlayer {
 }
 
 module.exports = { MpvPlayer };
+
+
 
 
 

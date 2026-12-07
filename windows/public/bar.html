@@ -35,7 +35,17 @@
   button.danger { background: #2a1216; border-color: #4a1e26; color: #ff8b9a; margin-left: 2px; }
   button.danger:hover { background: #3a1720; }
   button.danger.armed { background: #b3212f; border-color: #ff5a6a; color: #fff; }
-</style>
+
+  /* mini 模式（視窗窄）：只留必要的東西，不然 640px 塞不下 */
+  @media (max-width: 820px) {
+    body { gap: 6px; padding: 0 8px; }
+    #phone, #queue, .sep { display: none; }
+    #song { font-size: 14px; }
+    #song small { font-size: 12px; margin-left: 5px; }
+    button { padding: 4px 8px; font-size: 13px; border-radius: 6px; }
+    .vol { gap: 4px; font-size: 12px; }
+    .vol input { width: 64px; }
+  }</style>
 </head>
 <body>
   <div id="song">—</div>
@@ -47,17 +57,18 @@
   <span class="sep"></span>
   <button id="original">原唱</button>
   <button id="accompany">伴唱</button>
+  <button id="cc" title="字幕開關（CC）">CC</button>
   <span class="sep"></span>
   <div id="queue">佇列 0</div>
   <span class="sep"></span>
   <div id="phone">手機點歌 —</div>
-  <button id="cc" title="字幕開關（CC）">CC</button>
+  <button id="winmode" title="切換全螢幕／小視窗">⛶</button>
   <button id="rescan" title="重新掃描曲庫">⟳</button>
   <button id="exit" class="danger" title="關閉播放端">⏻ EXIT</button>
 
 <script>
 const el = (id) => document.getElementById(id);
-const ui = { playing: false, vocalMode: 'accompany', dragging: false, subtitleVisible: true };
+const ui = { playing: false, vocalMode: 'accompany', dragging: false, subtitleVisible: true, windowMode: 'full' };
 
 async function call(path, method, body) {
   try {
@@ -122,6 +133,8 @@ async function tick() {
     el('original').classList.toggle('on', ui.vocalMode === 'original');
     el('accompany').classList.toggle('on', ui.vocalMode === 'accompany');
     el('queue').textContent = `佇列 ${s.queueSize ?? 0}`;
+    ui.windowMode = s.windowMode || 'full';
+    el('winmode').textContent = ui.windowMode === 'mini' ? '▣' : '⛶';
     ui.subtitleVisible = s.subtitleVisible !== false;
     el('cc').classList.toggle('on', ui.subtitleVisible);
     if (typeof s.musicVolume === 'number' && !ui.dragging) {
@@ -152,6 +165,14 @@ async function loadServerInfo() {
 }
 loadServerInfo();
 setInterval(loadServerInfo, 30000);
+
+// 全螢幕／小視窗切換
+el('winmode').addEventListener('click', async () => {
+  const next = ui.windowMode === 'mini' ? 'full' : 'mini';
+  await call('/api/v1/window/mode', 'POST', { mode: next });
+  ui.windowMode = next;
+  toast(next === 'mini' ? '小視窗模式' : '全螢幕模式');
+});
 
 // CC 字幕開關
 el('cc').addEventListener('click', async () => {
@@ -200,6 +221,8 @@ exitBtn.addEventListener('click', async () => {
 </script>
 </body>
 </html>
+
+
 
 
 

@@ -334,31 +334,53 @@ class CloudLibrary {
     return json.token;
   }
 
+  /**
+   * 換一組隨機 device（mac / sn）。
+   * 上游 ktv_api.js 在取址失敗時會這樣重試最多 3 輪 —— 固定 device 被服務端
+   * 用掉（回 code=400）時，換 device 就能過。
+   */
+  regenerateDevice() {
+    this.mac = randomHex(16);
+    this.sn = randomHex(16);
+    this.tokens.clear();
+    return { mac: this.mac, sn: this.sn };
+  }
+
   /** 回傳可直接播放的 URL（單一 .ts）。 */
-  async resolveUrl(musicno, { resolution = '720', h265 = false } = {}) {
+  async resolveUrl(musicno, { resolution = '720', h265 = false, deviceRetries = 3 } = {}) {
     if (!musicno) throw new Error('missing musicno');
-    let lastError = null;
-    for (const host of this.hostOrder.slice()) {
-      try {
-        const token = await this.#token(host);
-        const time = Math.floor(Date.now() / 1000);
-        const params = `appid=${APP_ID}&device=${this.mac}_${this.sn}&ish265=${h265 ? 1 : 0}&ls=1` +
-          `&musicno=${musicno}&resolution=${resolution}&sn=${this.sn}&time=${time}&token=${token}`;
-        const res = await fetch(`${host}/music/do.php?${params}&sign=${md5(params + SDK_KEY)}`, {
-          signal: AbortSignal.timeout(8000), headers: { Accept: '*/*' },
-        });
-        const json = await res.json();
-        if (json.code === 200 && json.data) {
-          // 成功的源排到最前
-          this.hostOrder = [host, ...this.hostOrder.filter((h) => h !== host)];
-          return json.data;
+    let lastFailures = [];
+    for (let round = 0; round <= deviceRetries; round++) {
+      if (round > 0) this.regenerateDevice();     // 跟上游一樣：失敗就換 device 再試
+      const failures = [];
+      for (const host of this.hostOrder.slice()) {
+        try {
+          const token = await this.#token(host);
+          const time = Math.floor(Date.now() / 1000);
+          const params = `appid=${APP_ID}&device=${this.mac}_${this.sn}&ish265=${h265 ? 1 : 0}&ls=1` +
+            `&musicno=${musicno}&resolution=${resolution}&sn=${this.sn}&time=${time}&token=${token}`;
+          const res = await fetch(`${host}/music/do.php?${params}&sign=${md5(params + SDK_KEY)}`, {
+            signal: AbortSignal.timeout(8000), headers: { Accept: '*/*' },
+          });
+          const json = await res.json();
+          if (json.code === 200 && json.data) {
+            // 成功的源排到最前
+            this.hostOrder = [host, ...this.hostOrder.filter((h) => h !== host)];
+            return json.data;
+          }
+          // 記下每個來源各自的失敗原因，最後一起回報（只留最後一個很難查）
+          const label = (() => { try { return new URL(host).host; } catch (_) { return host; } })();
+          failures.push(`device ${this.mac.slice(0, 6)}… ${label} code=${json.code}${json.msg ? ` ${json.msg}` : ''}`);
+        } catch (error) {
+          const label = (() => { try { return new URL(host).host; } catch (_) { return host; } })();
+          failures.push(`device ${this.mac.slice(0, 6)}… ${label} ${error.message}`);
         }
-        lastError = new Error(`do.php code=${json.code} ${json.msg || ''}`);
-      } catch (error) { lastError = error; }
-      // 失敗的源沉底
-      this.hostOrder = [...this.hostOrder.filter((h) => h !== host), host];
+        // 失敗的源沉底
+        this.hostOrder = [...this.hostOrder.filter((h) => h !== host), host];
+      }
+      lastFailures = failures;
     }
-    throw lastError || new Error('all sources failed');
+    throw new Error(`all sources failed (${deviceRetries + 1} device attempts): ${lastFailures.join(' | ')}`);
   }
 
   // ── 下載 + 解密 ────────────────────────────────────────
@@ -479,6 +501,14 @@ class CloudLibrary {
 }
 
 // ── 模組層工具 ────────────────────────────────────────────
+/** 隨機 hex 字串（上游換 device 重試時用，mac/sn 各 16 碼）。 */
+function randomHex(n) {
+  const chars = '0123456789abcdef';
+  let out = '';
+  for (let i = 0; i < n; i++) out += chars[(Math.random() * 16) | 0];
+  return out;
+}
+
 /** 分類過濾條件：area / type 可各自留空（空 = 不限）。 */
 function categoryFilter(area, type) {
   const clauses = [];
@@ -577,5 +607,6 @@ function decryptFile(inputFile, outPath) {
 }
 
 module.exports = { CloudLibrary, decryptFile, decryptNeeded };
+
 
 
