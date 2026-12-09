@@ -939,6 +939,33 @@ async function handleApi(req, res, url) {
     return json(res, { ok: true, jobs: [...cloudJobs.values()] });
   }
 
+  // 刪除本機歌曲（手機「本地」頁的 ×）：只允許刪曲庫根目錄裡的檔案
+  const deleteSongMatch = pathname.match(/^\/api\/v1\/songs\/(.+)$/);
+  if (deleteSongMatch && req.method === 'DELETE') {
+    const id = decodeURIComponent(deleteSongMatch[1]);
+    const song = library.get(id);
+    if (!song || !song.path) return json(res, { ok: false, error: 'song not found' }, 404);
+    if (!library.roots.some((root) => isInside(root, song.path))) {
+      return json(res, { ok: false, error: 'outside library roots' }, 403);
+    }
+    try {
+      // 正在播或已點清單裡有它 → 先停止播放並從清單移除
+      const playing = currentSong();
+      const isCurrent = !!(playing && playing.id === id);
+      state.queue = state.queue.filter((s) => s.id !== id);
+      if (state.randomId === id) state.randomId = null;
+      if (isCurrent) await stopPlayback().catch(() => {});
+      fs.unlinkSync(song.path);
+      const count = library.scan();
+      saveState();
+      console.log(`[library] deleted ${song.path}`);
+      return json(res, { ok: true, count });
+    } catch (error) {
+      console.error('[library] delete failed:', error.message);
+      return json(res, { ok: false, error: error.message }, 500);
+    }
+  }
+
   if (pathname === '/api/v1/songs' && req.method === 'GET') {
     const keyword = q.get('q') || '';
     const page = Math.max(parseInt(q.get('page') || '1', 10), 1);
@@ -952,6 +979,8 @@ async function handleApi(req, res, url) {
       localCount: library.songs.length,
       total: result.total,
       page,
+      roots: library.roots,          // 所有曲庫根目錄
+      songsDir: CLOUD_DOWNLOAD_DIR,  // 預設放歌的位置（程式資料夾下的 songs\\）
     });
   }
 
@@ -1036,7 +1065,21 @@ async function handleApi(req, res, url) {
     return json(res, { ok: true, playing: state.playing });
   }
 
-  // 視窗模式切換（full ↔ mini）：改 config、重開狀態列、調整 mpv 的置頂與位置
+  // 開一個「手機大小」的視窗顯示手機點歌頁（固定在螢幕右上角）
+  if ((pathname === '/api/v1/open-phone' || pathname === '/api/v1/open-url') && req.method === 'POST') {
+    try {
+      // 透過 .vbs 隱藏啟動：直接 spawn powershell 不可靠，用 bat 又會留一個醜 console
+      spawn('wscript', ['//nologo', path.join(ROOT, 'open-phone.vbs')], {
+        cwd: ROOT, stdio: 'ignore', windowsHide: true, detached: true,
+      }).unref();
+      return json(res, { ok: true });
+    } catch (error) {
+      console.error('[open-phone] failed:', error.message);
+      return json(res, { ok: false, error: error.message }, 500);
+    }
+  }
+
+
   // 視窗模式切換（full ↔ mini）：只搬現有視窗，不關掉重開
   if (pathname === '/api/v1/window/mode' && req.method === 'POST') {
     const body = await readBody(req);
@@ -1139,11 +1182,6 @@ async function handleApi(req, res, url) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  // 只記錄「非本機」的請求：手機到底有沒有連上，看這裡最直接
-  const remote = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-  if (remote && !/^(127\.0\.0\.1|::1)$/.test(remote)) {
-    console.log(`[req] ${req.method} ${req.url} from ${remote}`);
-  }
   try {
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
 
@@ -1232,6 +1270,14 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
+
+
+
+
+
+
+
 
 
 

@@ -459,8 +459,15 @@ class CloudLibrary {
   }
 
   async #download(url, dest, onProgress) {
-    const res = await fetch(url, { headers: { 'User-Agent': 'MaidongKTV/1.2', Accept: '*/*' } });
-    if (!res.ok) throw new Error(`download failed HTTP ${res.status}`);
+    const host = (() => { try { return new URL(url).host; } catch (_) { return '?'; } })();
+    let res;
+    try {
+      res = await fetch(url, { headers: { 'User-Agent': 'MaidongKTV/1.2', Accept: '*/*' } });
+    } catch (error) {
+      const cause = error.cause || {};
+      throw new Error(`download failed: ${error.message}${cause.code ? ` (${cause.code})` : ''} host=${host}`);
+    }
+    if (!res.ok) throw new Error(`download failed HTTP ${res.status} host=${host}`);
     const total = Number(res.headers.get('content-length') || 0);
     let read = 0, lastPct = -1;
     const fd = fs.openSync(dest, 'w');
@@ -473,6 +480,9 @@ class CloudLibrary {
           if (pct !== lastPct) { lastPct = pct; onProgress(pct); }
         }
       }
+    } catch (error) {
+      const cause = error.cause || {};
+      throw new Error(`download interrupted after ${read} bytes: ${error.message}${cause.code ? ` (${cause.code})` : ''} host=${host}`);
     } finally { fs.closeSync(fd); }
   }
 

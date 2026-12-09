@@ -56,11 +56,11 @@ function toast(text) {
   window.setTimeout(() => element.classList.remove("show"), 1600);
 }
 
-function songRow(song, queue = false, current = false, index = 0, ranking = false) {
+function songRow(song, queue = false, current = false, index = 0, ranking = false, deletable = false) {
   const number = current ? "♪" : String(index + 1).padStart(2, "0");
   const actions = queue && !current
     ? '<button class="top">置顶</button><button class="delete" aria-label="删除">×</button>'
-    : !queue ? '<button class="order">点歌</button>' : "";
+    : !queue ? '<button class="order">点歌</button>' + (deletable ? '<button class="delete del-local" aria-label="删除">×</button>' : "") : "";
   return `<div class="song${ranking && index < 3 ? " podium" : ""}" data-id="${escapeHtml(song.id)}">
     <div class="song-index">${number}</div>
     <div class="info">${current ? '<span class="playing">正在播放</span>' : ""}<b>${escapeHtml(song.title)}</b><p>${escapeHtml(song.singer)}${song.language ? " · " + escapeHtml(song.language) : ""}</p></div>
@@ -100,11 +100,13 @@ async function refresh() {
     $("#original").classList.toggle("active", data.vocalMode === "original");
     $("#accompany").classList.toggle("active", data.vocalMode !== "original");
     $("#nextSong").textContent = data.next?.title || "队列为空";
-    // 「已點」頁開著時，清單要跟著變動自動重載（否則只有切頁那一刻會載入一次）
+    // 「已點」/「本地」頁開著時，清單要跟著變動自動重載（不然只有切頁那一刻才載入一次）
     const queueSignature = `${data.current?.id || ""}|${count}`;
-    if ($("#queue")?.classList.contains("active") && queueSignature !== uiState.queueSignature) {
+    if (queueSignature !== uiState.queueSignature) {
       uiState.queueSignature = queueSignature;
-      loadQueue();
+      if ($("#queue")?.classList.contains("active")) loadQueue();
+      // 本地頁：歌播完/被切掉後，「已点」按鈕要恢復成「点歌」
+      if ($("#local")?.classList.contains("active")) loadLocal(true);
     }
     // 均衡器卡片默认收起: 收起时跳过 DOM 更新(避免每秒轮询重绘), 展开时再渲染一次。
     uiState.equalizer = data.equalizer;
@@ -290,9 +292,31 @@ async function loadLocal(reset = true) {
   try {
     const q = uiState.localQuery ? `&q=${encodeURIComponent(uiState.localQuery)}` : "";
     const data = await api(`/api/v1/songs?scope=local${q}&type=song&page=${page}&pageSize=20`);
-    const rows = (data.songs || []).map((song, index) => songRow(song, false, false, (page - 1) * 20 + index)).join("");
+    const rows = (data.songs || []).map((song, index) => songRow(song, false, false, (page - 1) * 20 + index, false, true)).join("");
     if (rows) $("#localResults").insertAdjacentHTML("beforeend", rows);
-    else if (reset) $("#localResults").innerHTML = '<div class="empty">本地还没有歌曲<br><small>推歌到 /sdcard/MaidongKTV/import/ 后重新打开 App</small></div>';
+    else if (reset) {
+      // 主要就是 songs\（程式資料夾下）；其他 libraryRoots 有設定時才附註
+      const songsDir = data.songsDir || "songs";
+      const others = (Array.isArray(data.roots) ? data.roots : []).filter((root) => root !== data.songsDir);
+      const otherText = others.length
+        ? `<br><small>其他曲庫位置（config.json 的 libraryRoots）：<br>${others.map((root) => `<code>${escapeHtml(root)}</code>`).join("<br>")}</small>`
+        : "";
+      $("#localResults").innerHTML = `<div class="empty">本地还没有歌曲<br><small>把 .mp4 影片放進 <b>songs</b> 資料夾：<br><code>${escapeHtml(songsDir)}</code>${otherText}<br>放好後按下面的按鈕</small><button id="rescanLocal" class="more" style="margin-top:14px">重新扫描曲库</button></div>`;
+      $("#rescanLocal")?.addEventListener("click", async (event) => {
+        const btn = event.currentTarget;
+        btn.disabled = true;
+        btn.textContent = "扫描中…";
+        try {
+          await api("/api/v1/library/rescan", { method: "POST" });
+          toast("已重新扫描");
+          loadLocal(true);
+        } catch (error) {
+          btn.disabled = false;
+          btn.textContent = "重新扫描曲库";
+          toast(error.message);
+        }
+      });
+    }
     if (typeof data.localCount === "number") {
       $("#localCountLabel").textContent = `${data.localCount} 首`;
     }
@@ -520,6 +544,38 @@ document.addEventListener("click", async (event) => {
     $("#query").focus();
     updateCloudVisibility();
   }
+  if (button.classList.contains("del-local")) {
+    event.preventDefault();
+    const row = button.closest(".song");
+    if (!row) return;
+    // 兩段式確認：第一次點變「確定?」，3 秒內再點才真的刪。
+    // 不用 window.confirm —— 有些手機瀏覽器/內嵌 WebView 會靜默封鎖它（按了完全沒反應）。
+    if (!button.dataset.armed) {
+      button.dataset.armed = "1";
+      button.textContent = "確定?";
+      button.classList.add("armed");
+      window.setTimeout(() => {
+        if (!button.isConnected || !button.dataset.armed) return;
+        button.dataset.armed = "";
+        button.textContent = "×";
+        button.classList.remove("armed");
+      }, 3000);
+      return;
+    }
+    button.dataset.armed = "";
+    button.textContent = "…";
+    button.classList.remove("armed");
+    try {
+      await api("/api/v1/songs/" + encodeURIComponent(row.dataset.id), { method: "DELETE" });
+      row.remove();
+      toast("已删除");
+      refresh();
+    } catch (error) {
+      button.textContent = "×";
+      toast(error.message);
+    }
+    return;
+  }
   const row = button.closest(".song");
   if (row && button.classList.contains("order")) {
     try {
@@ -582,7 +638,15 @@ window.setInterval(() => {
 }, 3000);
 refresh();
 loadHot(1);
+// 深連結：?page=local / queue / search 直接開那一頁（也方便用瀏覽器檢查）
+try {
+  const wantPage = new URLSearchParams(location.search).get("page");
+  if (wantPage && ["remote", "search", "local", "queue"].includes(wantPage)) openPage(wantPage);
+} catch (_) {}
 loadPlayerInfo();
+
+
+
 
 
 

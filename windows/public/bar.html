@@ -30,7 +30,9 @@
   .sep { width: 1px; height: 24px; background: #2b3240; }
   #queue { font-size: 14px; color: #8b98ab; white-space: nowrap; }
   /* 手機點歌網址：用黃色標出來，讓人在客廳一眼就看到 */
-  #phone { font-size: 15px; font-weight: 700; color: #ffd54a; white-space: nowrap; }
+  #phone { font-size: 15px; font-weight: 700; color: #ffd54a; white-space: nowrap; text-decoration: none; cursor: pointer; }
+  #phone:hover { text-decoration: underline; }
+  button.linklike { background: transparent; border: 0; padding: 0; font: inherit; color: inherit; }
   /* 關機鈕：要按兩次才真的關（第一次變成「確定關閉?」） */
   button.danger { background: #2a1216; border-color: #4a1e26; color: #ff8b9a; margin-left: 2px; }
   button.danger:hover { background: #3a1720; }
@@ -61,7 +63,7 @@
   <span class="sep"></span>
   <div id="queue">佇列 0</div>
   <span class="sep"></span>
-  <div id="phone">手機點歌 —</div>
+  <button id="phone" class="linklike" title="用系統預設瀏覽器打開手機點歌頁">手機點歌 —</button>
   <button id="winmode" title="切換全螢幕／小視窗">⛶</button>
   <button id="rescan" title="重新掃描曲庫">⟳</button>
   <button id="exit" class="danger" title="關閉播放端">⏻ EXIT</button>
@@ -157,12 +159,24 @@ async function loadServerInfo() {
     if (!info || !info.ok) return;
     const elp = document.getElementById('phone');
     if (info.address) {
-      elp.textContent = `手機點歌 ${info.phoneUrl || `http://${info.address}:${info.port}/`}`;
+      const url = info.phoneUrl || (info.address ? `http://${info.address}:${info.port}/` : "");
+      elp.textContent = url ? `手機點歌 ${url}` : "手機點歌 —";
+      if (url) elp.dataset.url = url;
     } else {
       elp.textContent = '手機點歌：未取得區網 IP';
     }
   } catch (_) { /* 舊版伺服器沒有這支 API */ }
 }
+el('phone').addEventListener('click', async () => {
+  const url = el('phone').dataset.url;
+  if (!url) return;
+  try {
+    await call('/api/v1/open-phone', 'POST', { url });
+  } catch (error) {
+    toast(error.message);
+  }
+});
+
 loadServerInfo();
 setInterval(loadServerInfo, 30000);
 
@@ -221,6 +235,9 @@ exitBtn.addEventListener('click', async () => {
 </script>
 </body>
 </html>
+
+
+
 
 
 
