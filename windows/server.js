@@ -58,12 +58,40 @@ function loadConfig() {
     cfg.libraryRoots = [defaultSongs];
     console.log(`[config] libraryRoots empty; using ${defaultSongs}`);
   }
+  // 啟動就自動開「小遙控」（手機大小的點歌視窗）；預設開，要關請設 autoOpenPhone: false
+  cfg.autoOpenPhone = cfg.autoOpenPhone !== false;
   return cfg;
 }
 
 const CONFIG = loadConfig();
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.resolve(ROOT, CONFIG.dataDir || 'data');
+
+/** 組一條 PowerShell 命令列（給 runHidden 用）。 */
+function powershellCommand(scriptPath, extraArgs = []) {
+  const parts = ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath];
+  return [...parts, ...extraArgs].join(' ');
+}
+
+/**
+ * 用 wscript + run-hidden.vbs 隱藏執行一段命令列。
+ * 不等待、不跳 console：PowerShell 冷啟動 + Add-Type 編譯在慢機器上要十幾秒，
+ * 用 execFileSync 同步等它會 ETIMEDOUT，用 spawn 直接開 powershell 又不可靠。
+ */
+function runHidden(commandLine) {
+  try {
+    fs.appendFileSync(path.join(DATA_DIR, 'hidden-calls.log'),
+      `${new Date().toISOString()} ${commandLine}\n`, 'utf8');
+  } catch (_) {}
+  spawn('wscript', ['//nologo', path.join(ROOT, 'run-hidden.vbs')], {
+    cwd: ROOT,
+    stdio: 'ignore',
+    windowsHide: true,
+    detached: true,
+    // 命令列走環境變數傳遞：當參數傳會被空白/引號拆爛
+    env: { ...process.env, MAIDONG_RUN: commandLine },
+  }).unref();
+}
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 
 const MIME = {
@@ -275,7 +303,7 @@ function screenBounds() {
   try {
     const out = execFileSync('powershell', [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'screen-size.ps1'),
-    ], { encoding: 'utf8', timeout: 10000, windowsHide: true });
+    ], { encoding: 'utf8', timeout: 30000, windowsHide: true });
     const m = /(-?\d+),(-?\d+),(\d+),(\d+),(\d+)/.exec(out);
     if (m) cachedScreen = { x: +m[1], y: +m[2], width: +m[3], height: +m[4], dpi: +m[5] || 96 };
   } catch (_) { /* 拿不到就退回 --fullscreen */ }
@@ -1068,10 +1096,7 @@ async function handleApi(req, res, url) {
   // 開一個「手機大小」的視窗顯示手機點歌頁（固定在螢幕右上角）
   if ((pathname === '/api/v1/open-phone' || pathname === '/api/v1/open-url') && req.method === 'POST') {
     try {
-      // 透過 .vbs 隱藏啟動：直接 spawn powershell 不可靠，用 bat 又會留一個醜 console
-      spawn('wscript', ['//nologo', path.join(ROOT, 'open-phone.vbs')], {
-        cwd: ROOT, stdio: 'ignore', windowsHide: true, detached: true,
-      }).unref();
+      runHidden(`cmd /c ${powershellCommand(`"${path.join(ROOT, 'open-phone.ps1')}"`)} >> "${path.join(DATA_DIR, 'open-phone.log')}" 2>&1`);
       return json(res, { ok: true });
     } catch (error) {
       console.error('[open-phone] failed:', error.message);
@@ -1093,12 +1118,11 @@ async function handleApi(req, res, url) {
       console.error('[window] cannot persist mode:', error.message);
     }
     if (engine && engine.setOntop) await engine.setOntop(mode !== 'mini').catch(() => {});
-    let detail = '';
+    // 不阻塞：PowerShell 冷啟動 + Add-Type 編譯在慢機器上要十幾秒，
+    // 之前用 execFileSync(timeout:15s) 會直接 ETIMEDOUT。改成背景跑，API 立刻回。
     try {
-      detail = execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
-        '-File', path.join(ROOT, 'window-mode.ps1'), '-Mode', mode],
-      { encoding: 'utf8', windowsHide: true, timeout: 15000, cwd: ROOT }) || '';
-      console.log(`[window] switch -> ${mode}\n${detail.trim()}`);
+      runHidden(`cmd /c ${powershellCommand(`"${path.join(ROOT, 'window-mode.ps1')}"`, ['-Mode', mode])} >> "${path.join(DATA_DIR, 'window-mode.log')}" 2>&1`);
+      console.log(`[window] switch -> ${mode} (background)`);
     } catch (error) {
       console.error('[window] switch failed:', error.message);
       return json(res, { ok: false, error: error.message }, 500);
@@ -1228,6 +1252,18 @@ const server = http.createServer(async (req, res) => {
     }
     console.log(`[server] player page: http://localhost:${CONFIG.port}/tv   (this PC only)`);
 
+    // 啟動就自動開「小遙控」（手機大小的點歌視窗）；預設開，設 autoOpenPhone: false 可關
+    if (CONFIG.autoOpenPhone) {
+      setTimeout(() => {
+        try {
+          runHidden(`cmd /c ${powershellCommand(`"${path.join(ROOT, 'open-phone.ps1')}"`)} >> "${path.join(DATA_DIR, 'open-phone.log')}" 2>&1`);
+          console.log('[open-phone] auto open (autoOpenPhone)');
+        } catch (error) {
+          console.error('[open-phone] auto open failed:', error.message);
+        }
+      }, 2500);
+    }
+
     // 啟動就直接進公放（與 Android 一致）：已點清單是空的 + autoNext → 隨機播一首本地歌。
     // 想一開機保持安靜就設 "autoNext": false。
     if (state.autoNext && !state.queue.length && !state.randomId) {
@@ -1270,6 +1306,10 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
+
+
+
+
 
 
 

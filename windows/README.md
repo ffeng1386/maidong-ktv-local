@@ -348,17 +348,39 @@ HTTP 介面（`127.0.0.1:8099`）。兩者都包成同一個介面，上層邏�
 
 ### 手機點歌視窗（狀態列上的黃色網址）
 
-按狀態列上的**黃色手機網址** → 用 Edge/Chrome 開一個**手機大小**的視窗（預設 480×960）放在
+按狀態列上的**黃色手機網址** → 用 Edge/Chrome 開一個**手機大小**的視窗（預設 480×800）放在
 **螢幕右上角**，可以直接在電腦上點歌，不必拿手機。
 
 ```json
 "phoneWidth": 480,
-"phoneHeight": 960
+"phoneHeight": 800,
+"phoneTopMargin": 32,
+"autoOpenPhone": true
 ```
 
+- `phoneWidth` / `phoneHeight` 是**內容區**大小（不含標題列與邊框）
+- `autoOpenPhone` **預設 `true`** → 啟動 2.5 秒後自動開（不必再按）；設 `false` 關閉
+- 拖動或縮放視窗會每秒寫回 `phoneX / phoneY / phoneW / phoneH`，下次開啟還原到同一位置
 - 由 `open-phone.ps1` 執行：開 `--app` 視窗後用 `SetWindowPos` 擺位置（Edge 的
-  `--window-size/--window-position` 吃 DIP，125% 縮放下會對不上）
-- 每次用獨立暫存 profile，不會併進既有視窗
+  `--window-size/--window-position` 吃 DIP，125% 縮放下會對不上）；再量 `GetWindowRect`
+  與 `GetClientRect` 的差補回框的厚度，讓**內容區**剛好是設定值
+- 用固定 profile（`%LOCALAPPDATA%\MaidongKTV\phone-profile`），啟動前會清掉
+  `SingletonLock/Socket/Cookie`，避免關掉後再開時 Edge 把 URL 轉給已結束的實例
+- 由 `run-hidden.vbs` 隱藏啟動（命令列走環境變數 `MAIDONG_RUN`），不跳 console；
+  輸出寫在 `data\open-phone.log`
+
+### 背景執行 PowerShell（`run-hidden.vbs`）
+
+切換視窗、開小遙控這類動作要跑 PowerShell，而 PowerShell 冷啟動 + `Add-Type` 編譯 C#
+在慢機器上要 **6~20 秒**（Win10 + Defender 更久）。所以：
+
+- **不要**用 `execFileSync` 同步等它 —— 曾因 `timeout: 15000` 出現
+  `spawnSync powershell ETIMEDOUT`
+- **不要**直接 `spawn('powershell', …)` —— 在 detached + stdio ignore 下會默默結束、什麼都不做
+- 一律走 `runHidden('cmd /c powershell … >> log 2>&1')`：
+  `wscript run-hidden.vbs` 隱藏啟動、`cmd /c` 負責重導向，API 立刻回 `{ok:true}`
+- 每次送出的命令列會記在 `data\hidden-calls.log`，腳本輸出在 `data\window-mode.log`
+  與 `data\open-phone.log`
 
 ### 視窗模式：full / mini
 
@@ -510,6 +532,7 @@ node cloud-cli.js slim             # 瘦身 muse.db：砍掉用不到的索引/�
 - 瀏覽器模式不能切原唱／伴唱
 - 狀態列是瀏覽器視窗，第一次啟動會多花 1～2 秒
 - 沒有帳號驗證，請只在內網使用
+
 
 
 
