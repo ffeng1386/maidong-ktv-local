@@ -11,11 +11,11 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Gitea Release based in-app updater. */
+/** GitHub Release based in-app updater. */
 object AppUpdateManager {
     private const val LATEST_RELEASE_API =
-        "http://ck.ac19.cn:6699/api/v1/repos/admin/maidong-ktv/releases/latest"
-    private const val PUBLIC_GITEA_BASE = "http://ck.ac19.cn:6699"
+        "https://api.github.com/repos/ffeng1386/maidong-ktv-local/releases/latest"
+    private const val PUBLIC_GITEA_BASE = "https://github.com"
 
     data class Release(
         val version: String,
