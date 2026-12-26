@@ -163,10 +163,22 @@ class CloudLibrary {
     return file.version;
   }
 
-  /** 歌曲搜尋（中文用 LIKE、英文/拼音用索引 GLOB）。 */
+  /**
+   * 歌曲搜尋（中文用 LIKE、英文/拼音用索引 GLOB）。
+   * 中文改走 name_trim 索引搵候選再按熱度排：直接 ORDER BY 會令 SQLite 用
+   * idx_songs_rec 順序掃全表（實測 1.8~2.5s）；索引候選法約 0.25~0.4s。
+   */
   searchSongs(keyword, { offset = 0, limit = 20 } = {}) {
     const query = String(keyword || '').trim();
     if (!query) return [];
+    const text = toSimplified(query, T2S);
+    if (!/^[\x00-\x7F]+$/.test(text)) {
+      return this.open().prepare(
+        `${SONG_SELECT} JOIN (SELECT rowid AS rid FROM songs INDEXED BY idx_songs_name_trim ` +
+        `WHERE deleted_at IS NULL AND name_trim LIKE ?) m ON s.rowid = m.rid ` +
+        `WHERE s.deleted_at IS NULL ${RECOMMEND_ORDER}, s.name ASC LIMIT ? OFFSET ?`,
+      ).all(`%${text}%`, limit, offset);
+    }
     const { condition, args } = this.#keywordCondition(query, 's.');
     return this.open().prepare(
       `${SONG_SELECT} WHERE s.deleted_at IS NULL AND ${condition} ${RECOMMEND_ORDER}, s.name ASC LIMIT ? OFFSET ?`,
@@ -176,6 +188,13 @@ class CloudLibrary {
   countSongs(keyword) {
     const query = String(keyword || '').trim();
     if (!query) return 0;
+    const text = toSimplified(query, T2S);
+    if (!/^[\x00-\x7F]+$/.test(text)) {
+      return this.open().prepare(
+        `SELECT COUNT(*) AS c FROM (SELECT 1 FROM songs INDEXED BY idx_songs_name_trim ` +
+        `WHERE deleted_at IS NULL AND name_trim LIKE ? LIMIT 2000)`,
+      ).get(`%${text}%`).c;
+    }
     const { condition, args } = this.#keywordCondition(query, '');
     return this.open().prepare(
       `SELECT COUNT(*) AS c FROM (SELECT 1 FROM songs WHERE deleted_at IS NULL AND ${condition} LIMIT 2000)`,
@@ -622,5 +641,4 @@ function decryptFile(inputFile, outPath) {
 }
 
 module.exports = { CloudLibrary, decryptFile, decryptNeeded };
-
 
