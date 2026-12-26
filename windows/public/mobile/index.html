@@ -61,7 +61,7 @@
       </section>
 
       <section id="search" class="page">
-        <div class="page-heading"><div><p>SONG LIBRARY</p><h2>想唱什么？</h2></div><span>海量本地曲库</span></div>
+        <div class="page-heading"><div><p>SONG LIBRARY</p><h2>想唱什么？</h2></div><span>海量云端曲库</span></div>
         <div class="search-mode" role="group" aria-label="搜索方式">
           <button type="button" data-search-mode="song" class="active">歌曲</button>
           <button type="button" data-search-mode="singer">歌手</button>
@@ -82,8 +82,17 @@
         </div>
 
         <div id="searchResultBlock" class="search-result-block hidden">
-          <div class="block-title"><h3 id="resultTitle">歌手搜索结果</h3><span id="resultSummary"></span></div>
-          <div id="results" class="list"></div><button id="more" class="more hidden">加载更多歌曲</button>
+          <div class="block-title"><h3 id="resultTitle">歌曲搜索结果</h3><span id="resultSummary"></span></div>
+          <div id="cloudResultBlock">
+            <div class="block-title"><h3>云端曲库</h3><span id="cloudResultSummary"></span></div>
+            <div id="cloudResults" class="list"></div>
+            <button id="cloudMore" type="button" class="more hidden">加载更多云端歌曲</button>
+          </div>
+          <div id="localResultBlock" class="hidden">
+            <div class="block-title"><h3>本机曲库</h3><span id="localResultSummary"></span></div>
+            <div id="results" class="list"></div>
+            <button id="more" type="button" class="more hidden">加载更多本机歌曲</button>
+          </div>
         </div>
         <div id="hot" class="hot-block">
           <div class="block-title"><h3>热歌排行</h3><span id="hotSummary">正在加载…</span></div>
@@ -112,7 +121,6 @@
   <script src="/mobile/app.js"></script>
 </body>
 </html>
-
 
 
 

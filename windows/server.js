@@ -953,6 +953,23 @@ async function handleApi(req, res, url) {
     }
   }
 
+  // 雲端曲庫「歌名」搜尋（手機搜歌頁用）：分頁回傳，關鍵字可在 cloud.js 內繁→簡。
+  if (pathname === '/api/v1/cloud/songs' && req.method === 'GET') {
+    if (!cloud.available) return json(res, { ok: false, error: 'cloud library not available' }, 404);
+    try {
+      const keyword = (url.searchParams.get('q') || '').trim();
+      const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
+      const pageSize = Math.min(60, Math.max(1, Number(url.searchParams.get('pageSize')) || 20));
+      if (!keyword) return json(res, { ok: true, page, pageSize, keyword, total: 0, hasMore: false, songs: [] });
+      const total = cloud.countSongs(keyword);
+      const songs = cloud.searchSongs(keyword, { offset: (page - 1) * pageSize, limit: pageSize });
+      return json(res, { ok: true, page, pageSize, keyword, total, hasMore: page * pageSize < total, songs });
+    } catch (error) {
+      console.error('[cloud] songs search failed:', error.message);
+      return json(res, { ok: false, error: error.message }, 500);
+    }
+  }
+
   // 雲端歌曲點歌：背景取址→下載→解密→存進 songs\→進佇列
   const cloudOrderMatch = pathname.match(/^\/api\/v1\/cloud\/songs\/([^/]+)\/order$/);
   if (cloudOrderMatch && req.method === 'POST') {
@@ -1306,7 +1323,6 @@ async function shutdownAll() {
 
   setTimeout(() => process.exit(0), 600);
 }
-
 
 
 

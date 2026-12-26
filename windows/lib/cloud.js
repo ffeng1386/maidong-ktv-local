@@ -28,6 +28,10 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { loadT2S, toSimplified } = require('./library');
+
+// 曲庫只存簡體：查詢前先把繁體關鍵字轉簡體，繁簡通吃。
+const T2S = loadT2S(path.join(__dirname, 'zh_tw2s.txt'));
 
 // ── 取址協議常數（鏡像 app/src/main/assets/mobile/ktv_api.js）─────────────
 const APP_ID = 'd4eeacc6cec3434fbc8c41608a3056a0';
@@ -304,13 +308,14 @@ class CloudLibrary {
   }
 
   #keywordCondition(query, alias) {
-    const latin = /^[\x00-\x7F]+$/.test(query);
+    const text = toSimplified(query, T2S);
+    const latin = /^[\x00-\x7F]+$/.test(text);
     const args = [];
     if (latin) {
-      const pattern = query.toUpperCase().replace(/\[/g, '[[]') + '*';
+      const pattern = text.toUpperCase().replace(/\[/g, '[[]') + '*';
       return { condition: `(${alias}name_cap GLOB ? OR ${alias}name_full GLOB ?)`, args: [pattern, pattern] };
     }
-    const like = `%${query}%`;
+    const like = `%${text}%`;
     return { condition: `(${alias}name_trim LIKE ? OR ${alias}name LIKE ?)`, args: [like, like] };
   }
 
@@ -534,7 +539,7 @@ function categoryFilter(area, type) {
  */
 function singerFilter(area, type, keyword) {
   const { where, args } = categoryFilter(area, type);
-  const kw = String(keyword || '').trim();
+  const kw = toSimplified(String(keyword || '').trim(), T2S);
   if (!kw) return { where, args };
   if (/^[\x00-\x7F]+$/.test(kw)) {
     const pattern = kw.toUpperCase().replace(/\[/g, '[[]') + '*';
@@ -617,6 +622,5 @@ function decryptFile(inputFile, outPath) {
 }
 
 module.exports = { CloudLibrary, decryptFile, decryptNeeded };
-
 
 

@@ -1,11 +1,11 @@
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => document.querySelectorAll(selector);
 const uiState = {
-  page: 1, query: "", searchMode: "song", busy: false,
+  page: 1, cloudPage: 1, query: "", searchMode: "song", busy: false,
   hotPage: 1, hotPageSize: 10, hotBusy: false,
   localPage: 1, localQuery: "", localBusy: false, localLoaded: false,
   visible: true, connected: false, eqEnabled: false,
-  equalizer: null, searchAbort: null, searchKey: ""
+  equalizer: null, searchAbort: null, cloudAbort: null, searchKey: ""
 };
 
 function escapeHtml(value) {
@@ -228,49 +228,97 @@ async function updateAudio(values) {
   } catch (error) { toast(error.message); }
 }
 
+/** 云端歌曲列（搜歌结果与歌手歌曲列表共用）。 */
+function cloudSongRow(song) {
+  return `<div class="song cloud-song-row">
+    <div class="song-index">♪</div>
+    <div class="info"><b>${escapeHtml(song.name)}</b><p>${escapeHtml(song.singer_names || "")}${song.lang ? " · " + escapeHtml(song.lang) : ""}</p></div>
+    <button class="order cloud-order" data-song-id="${escapeHtml(song.id)}" data-song-title="${escapeHtml(song.name)}">点歌</button>
+  </div>`;
+}
+
+/** 雲端曲庫歌名搜尋（搜歌頁「歌曲」模式的主角）。 */
+async function searchCloud(page = 1, reset = true) {
+  const query = uiState.query;
+  const signal = uiState.cloudAbort ? uiState.cloudAbort.signal : undefined;
+  try {
+    const data = await api(`/api/v1/cloud/songs?q=${encodeURIComponent(query)}&page=${page}&pageSize=20`, { signal });
+    if (uiState.query !== query) return;
+    const rows = (data.songs || []).map(cloudSongRow).join("");
+    if (reset) $("#cloudResults").innerHTML = "";
+    if (rows) $("#cloudResults").insertAdjacentHTML("beforeend", rows);
+    else if (reset) $("#cloudResults").innerHTML = '<div class="empty">云端曲库没有找到相关歌曲<br><small>请更换关键词后重试</small></div>';
+    $("#cloudResultSummary").textContent = `共 ${data.total >= 2000 ? "2000+" : data.total} 首`;
+    $("#cloudMore").classList.toggle("hidden", !data.hasMore);
+    uiState.cloudPage = page + 1;
+  } catch (error) {
+    if (error && error.name === "AbortError") return;
+    if (reset) {
+      $("#cloudResults").innerHTML = `<div class="empty">云端曲库暂时不可用<br><small>${escapeHtml(error.message)}</small></div>`;
+      $("#cloudResultSummary").textContent = "";
+    }
+  }
+}
+
 async function search(reset = true) {
   if (reset) {
     const nextQuery = $("#query").value.trim();
     if (!nextQuery) {
       toast(`请输入${uiState.searchMode === "singer" ? "歌手" : "歌曲"}名称`);
       $("#query").focus();
-    updateCloudVisibility();
       return;
     }
-    // 同一关键词+同一搜索方式且结果已渲染 → 不重复请求设备(设备端也要查 1GB 曲库)。
+    // 同一关键词+同一搜索方式且结果已渲染 → 不重复请求设备。
     const key = `${uiState.searchMode}|${nextQuery}`;
-    if (key === uiState.searchKey && $("#results").childElementCount) {
+    if (key === uiState.searchKey && $("#searchResultBlock").dataset.searched === key) {
       $("#searchResultBlock").scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     uiState.page = 1;
+    uiState.cloudPage = 1;
     uiState.query = nextQuery;
     uiState.searchKey = key;
     $("#results").innerHTML = "";
+    $("#cloudResults").innerHTML = "";
     $("#searchResultBlock").classList.remove("hidden");
-    $("#resultTitle").textContent = uiState.searchMode === "singer" ? "歌手搜索结果" : "歌曲搜索结果";
+    $("#searchResultBlock").dataset.searched = "";
+    $("#resultTitle").textContent = "歌曲搜索结果";
     $("#resultSummary").textContent = `正在搜索“${uiState.query}”`;
+    $("#cloudResultSummary").textContent = "正在搜索…";
     $("#more").classList.add("hidden");
+    $("#cloudMore").classList.add("hidden");
+    $("#localResultBlock").classList.add("hidden");
     if (uiState.searchAbort) uiState.searchAbort.abort();
     uiState.searchAbort = new AbortController();
+    if (uiState.cloudAbort) uiState.cloudAbort.abort();
+    uiState.cloudAbort = new AbortController();
+    searchCloud(1, true);
   }
   const signal = uiState.searchAbort ? uiState.searchAbort.signal : undefined;
   const requestedPage = uiState.page;
+  const query = uiState.query;
   uiState.busy = true;
   try {
-    const data = await api(`/api/v1/songs?q=${encodeURIComponent(uiState.query)}&type=${uiState.searchMode}&scope=all&page=${requestedPage}&pageSize=20`, { signal });
+    const data = await api(`/api/v1/songs?q=${encodeURIComponent(query)}&type=song&scope=all&page=${requestedPage}&pageSize=20`, { signal });
+    if (uiState.query !== query) return;
     const rows = (data.songs || []).map((song, index) => songRow(song, false, false, (requestedPage - 1) * 20 + index)).join("");
-    if (rows) $("#results").insertAdjacentHTML("beforeend", rows);
-    else if (reset) $("#results").innerHTML = '<div class="empty">没有找到相关歌曲<br><small>请更换关键词后重试</small></div>';
-    $("#resultSummary").textContent = `“${uiState.query}”${data.hasMore ? "，还有更多" : ""}`;
+    if (rows) {
+      $("#localResultBlock").classList.remove("hidden");
+      $("#results").insertAdjacentHTML("beforeend", rows);
+    }
+    $("#localResultSummary").textContent = `共 ${data.total} 首`;
+    if (requestedPage === 1) $("#resultSummary").textContent = `“${query}”`;
     $("#more").classList.toggle("hidden", !data.hasMore);
     uiState.page = requestedPage + 1;
-    // 预热下一页: 设备端会把它缓存下来, 用户点「更多」时基本瞬时。
-    if (requestedPage === 1 && data.hasMore) {
-      window.setTimeout(() => {
-        api(`/api/v1/songs?q=${encodeURIComponent(uiState.query)}&type=${uiState.searchMode}&scope=all&page=2&pageSize=20`)
-          .catch(() => {});
-      }, 500);
+    if (requestedPage === 1) {
+      $("#searchResultBlock").dataset.searched = uiState.searchKey;
+      // 预热下一页: 设备端会把它缓存下来, 用户点「更多」时基本瞬时。
+      if (data.hasMore) {
+        window.setTimeout(() => {
+          api(`/api/v1/songs?q=${encodeURIComponent(query)}&type=song&scope=all&page=2&pageSize=20`)
+            .catch(() => {});
+        }, 500);
+      }
     }
   } catch (error) {
     // 被下一次搜索取消属于正常情况, 不弹提示。
@@ -452,6 +500,10 @@ $("#cloudList")?.addEventListener("click", (event) => {
   if (!row) return;
   loadCloudSongs(row.dataset.singerId, row.dataset.singerName, 1);
 });
+$("#cloudResults")?.addEventListener("click", (event) => {
+  const orderButton = event.target.closest(".cloud-order");
+  if (orderButton) orderCloudSong(orderButton);
+});
 const pendingCloudOrders = new Map();   // songId -> jobId
 
 async function pollCloudJobs() {
@@ -518,11 +570,8 @@ async function loadCloudSongs(singerId, name, page = 1) {
     $("#cloudSort").classList.add("hidden");
     renderCloudPager();
     $("#cloudList").innerHTML = data.songs.map((s) =>
-      `<div class="song cloud-song-row">
-        <div class="song-index">♪</div>
-        <div class="info"><b>${escapeHtml(s.name)}</b><p>${escapeHtml(s.singer_names || name)}${s.lang ? " · " + escapeHtml(s.lang) : ""}</p></div>
-        <button class="order cloud-order" data-song-id="${escapeHtml(s.id)}" data-song-title="${escapeHtml(s.name)}">点歌</button>
-      </div>`).join("") || '<p class="cloud-empty">这位歌手在云端没有歌曲</p>';
+      cloudSongRow({ ...s, singer_names: s.singer_names || name })).join("")
+      || '<p class="cloud-empty">这位歌手在云端没有歌曲</p>';
   } catch (error) { toast(error.message); }
 }
 
@@ -530,6 +579,8 @@ async function loadCloudSongs(singerId, name, page = 1) {
 document.addEventListener("click", async (event) => {
   const button = event.target.closest("button");
   if (!button) return;
+  // 雲端歌曲的「点歌」由 #cloudList 的監聽器 / orderCloudSong 處理，這裡不要再送本機佇列請求。
+  if (button.classList.contains("cloud-order")) return;
   if (button.dataset.page) openPage(button.dataset.page);
   if (button.dataset.action) playerAction(button.dataset.action);
   if (button.dataset.vocal) updateAudio({ vocalMode: button.dataset.vocal });
@@ -539,6 +590,8 @@ document.addEventListener("click", async (event) => {
     $("#query").placeholder = uiState.searchMode === "singer" ? "输入歌手名或拼音" : "输入歌曲名或拼音";
     $("#query").value = "";
     $("#results").innerHTML = "";
+    $("#cloudResults").innerHTML = "";
+    $("#searchResultBlock").dataset.searched = "";
     $("#searchResultBlock").classList.add("hidden");
     $("#more").classList.add("hidden");
     $("#query").focus();
@@ -607,6 +660,7 @@ $("#searchForm").addEventListener("submit", (event) => {
   search();
 });
 $("#more").addEventListener("click", () => search(false));
+$("#cloudMore").addEventListener("click", () => searchCloud(uiState.cloudPage, false));
 $("#hotPrev").addEventListener("click", () => loadHot(uiState.hotPage - 1));
 $("#hotNext").addEventListener("click", () => loadHot(uiState.hotPage + 1));
 // 本地歌曲頁: 列出 / 搜尋已推到電視的檔案
@@ -644,10 +698,6 @@ try {
   if (wantPage && ["remote", "search", "local", "queue"].includes(wantPage)) openPage(wantPage);
 } catch (_) {}
 loadPlayerInfo();
-
-
-
-
 
 
 

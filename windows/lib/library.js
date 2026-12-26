@@ -82,9 +82,14 @@ function isInside(root, target) {
 function loadT2S(file) {
   const map = new Map();
   try {
-    for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      const row = line.trim().split(/\s+/);
-      if (row.length >= 2 && row[0] && row[1]) map.set(row[0], row[1]);
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const text = line.trim();
+      if (!text) continue;
+      const row = text.split(/\s+/);
+      if (row.length >= 2) { if (row[0] && row[1]) map.set(row[0], row[1]); continue; }
+      // 這份精簡字表每行是「繁體字＋簡體字」黏在一起（沒有分隔），例如「紅红」。
+      const chars = [...text];
+      if (chars.length === 2) map.set(chars[0], chars[1]);
     }
   } catch (_) { /* 沒有字表也能跑，只是不做繁簡轉換 */ }
   return map;
@@ -313,7 +318,6 @@ class Library {
 }
 
 module.exports = { Library, loadT2S, toSimplified, looseIncludes, parseName, analyzeName, isInside };
-
 
 
 
