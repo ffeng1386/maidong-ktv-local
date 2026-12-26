@@ -103,7 +103,7 @@
 
 **方式一：装现成 APK**
 
-到 [Releases](https://github.com/ktv668899/maidong-ktv/releases)（或 [Gitee Releases](https://gitee.com/weishilong/maidong-ktv/releases)）下载最新 `.apk`，U 盘拷到电视安装，或用 adb：
+到 [Releases](https://github.com/ffeng1386/maidong-ktv-local/releases)下载最新 `.apk`，U 盘拷到电视安装，或用 adb：
 
 ```bash
 adb connect 192.168.1.x:5555            # 电视需先开启「网络调试」
