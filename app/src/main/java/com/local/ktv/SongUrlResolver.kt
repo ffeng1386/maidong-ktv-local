@@ -122,6 +122,12 @@ object SongUrlResolver {
                     MiliLog.warn("NATIVE-SONG do.php 异常 源=$host ${it.javaClass.simpleName}: ${it.message}")
                     null
                 }
+            if (!url.isNullOrEmpty() && isPoisonOrMismatch(url, musicno)) {
+                lastDetail = "poison-or-mismatch"
+                MiliLog.warn("NATIVE-SONG poison/错档拦截 编号=$musicno 源=$host")
+                demote(host)
+                continue
+            }
             if (!url.isNullOrEmpty()) {
                 promote(host)
                 lastHost = host
@@ -202,7 +208,24 @@ object SongUrlResolver {
         }
     }
 
-    // 广告过滤已按需求全部移除: 原生取址结果(原 isTrustedSongUrl/wb66/IP/R2/文件名校验)不再拦截。
+    /**
+     * poison 错档检查（2026-12-29 源站授权到期后回传 /music/poison/<错档名>.ts
+     * 或 wb66.cn 错档）：路径含 /poison/，或 .ts 档名同请求 musicno 对唔上，
+     * 一律视为取址失败，唔播、唔入缓存。只针对曲库取址结果，
+     * 唔影响本地档案同 YouTube 路线。
+     * @param musicno 为 null 时只查 poison（编号不可信时唔做档名比对，避免误杀）。
+     */
+    fun isPoisonOrMismatch(url: String?, musicno: String?): Boolean {
+        if (url.isNullOrBlank()) return true
+        val path = runCatching { java.net.URI(url).path ?: "" }.getOrDefault(url)
+            .substringBefore('?').lowercase()
+        if (path.contains("/poison/")) return true
+        if (!musicno.isNullOrBlank() && path.endsWith(".ts")) {
+            val fileName = path.substringAfterLast('/').removeSuffix(".ts")
+            if (fileName != musicno.lowercase()) return true
+        }
+        return false
+    }
 
     private fun md5(text: String): String =
         MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8))

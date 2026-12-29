@@ -16,7 +16,7 @@
 (function(global) {
   'use strict';
 
-  // KTV_BRIDGE_API: 9 (Android 缓存校验标记，请勿删除)
+  // KTV_BRIDGE_API: 10 (Android 缓存校验标记，请勿删除)
 
   // ─── 配置 ──────────────────────────────────────────
   var CONFIG = {
@@ -366,7 +366,17 @@
         }).then(function(data) {
           if (data && data.code === 200) {
             var songUrl = data.data || '';
-            if (songUrl && /^https?:\/\//i.test(songUrl)) {
+            // poison 错档检查（与原生 SongUrlResolver.isPoisonOrMismatch 同步）：
+            // 路径含 /poison/ 或 .ts 档名同 musicno 对唔上 = 取址失败，试下一个源。
+            var urlPath = songUrl.split('?')[0].toLowerCase();
+            var tsName = urlPath.slice(-3) === '.ts'
+              ? urlPath.substring(urlPath.lastIndexOf('/') + 1, urlPath.length - 3) : null;
+            var poisonOrMismatch = urlPath.indexOf('/poison/') >= 0 ||
+              (tsName !== null && tsName !== String(musicno).toLowerCase());
+            if (poisonOrMismatch) {
+              state.hostDetail = 'poison-or-mismatch';
+              self._log('Poison/mismatch blocked: ' + musicno + ' via ' + host);
+            } else if (songUrl && /^https?:\/\//i.test(songUrl)) {
               self._log('URL OK: ' + musicno + ' ls=' + ls + ' via ' + host);
               self.promoteSource(host);
               state.hostOk = true;
@@ -439,7 +449,7 @@
   // ─── 导出 ──────────────────────────────────────────
   global.KtvApi = KtvApi;
   global.KtvApiConfig = CONFIG;
-  global.KtvBridgeApiVersion = 9;
+  global.KtvBridgeApiVersion = 10;
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {KtvApi: KtvApi, CONFIG: CONFIG};

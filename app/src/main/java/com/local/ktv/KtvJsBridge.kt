@@ -300,8 +300,8 @@ class KtvJsBridge(context: Context) {
     }
 
     private fun complete(requestId: String, url: String?) {
-        // 广告过滤已按需求全部移除(域名白名单 / demo 兜底 / AdVideoFilter 均已删除):
-        // 取址结果原样返回, 由下载层直接使用。
+        // poison 错档检查喺 JS 侧 getSongUrl 同原生 SongUrlResolver 双份实现，
+        // 呢度只透传已通过检查嘅取址结果。
         callbacks.remove(requestId)?.invoke(url)
     }
 
@@ -312,7 +312,7 @@ class KtvJsBridge(context: Context) {
         runCatching {
             file.isFile && file.length() in 1_001..500_000 &&
                 file.readText(Charsets.UTF_8).let {
-                    it.contains("KtvApi") && it.contains("KTV_BRIDGE_API: 9")
+                    it.contains("KtvApi") && it.contains("KTV_BRIDGE_API: 10")
                 }
         }.getOrDefault(false)
 
@@ -338,7 +338,7 @@ class KtvJsBridge(context: Context) {
                     val script = String(bytes, StandardCharsets.UTF_8)
                     require(
                         script.length > 1000 && script.contains("KtvApi") &&
-                            script.contains("KTV_BRIDGE_API: 9"),
+                            script.contains("KTV_BRIDGE_API: 10"),
                     ) { "Invalid or incompatible JS file" }
                     tempFile.writeText(script, Charsets.UTF_8)
                     if (!tempFile.renameTo(cacheFile)) {

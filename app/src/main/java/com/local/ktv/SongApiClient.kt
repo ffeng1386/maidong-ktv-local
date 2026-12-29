@@ -109,13 +109,18 @@ object SongApiClient {
             .onFailure { Log.w(TAG, "native resolver failed", it) }
             .getOrNull()
 
-    /** DB cloud_url fallback —— 广告过滤已移除, 直接返回库内地址。 */
+    /** DB cloud_url fallback —— poison 错档一样拦截，档名比对只在编号为纯数字时做。 */
     private fun fetchFromDb(musicno: String): String? {        try {
             val db = MuseDatabase()
             if (db.open()) {
                 val url = db.getCloudUrl(musicno)
                 db.close()
-                if (url != null) {
+                if (url != null &&
+                    !SongUrlResolver.isPoisonOrMismatch(
+                        url,
+                        musicno.takeIf { it.all(Char::isDigit) },
+                    )
+                ) {
                     return url
                 }
             }

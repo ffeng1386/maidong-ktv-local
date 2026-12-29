@@ -184,11 +184,14 @@ object SongOkDownloadManager {
     }
 
     private fun buildDownloadUrl(song: Song, forceRefresh: Boolean = false): String {
-        // 广告过滤已按需求全部移除: 缓存地址与取址结果原样使用, 不再校验域名/文件名。
+        // poison 错档检查: 缓存地址若系 poison/档名对唔上，清走重新取址，唔播错档。
         val musicNoFromFile = song.filename?.removeSuffix(".ts")?.removeSuffix(".ls")?.takeIf { it.isNotBlank() }
         val musicNo = musicNoFromFile ?: song.id
         if (!forceRefresh) {
-            song.downloadUrl?.takeIf(String::isNotBlank)?.let { cached -> return cached }
+            song.downloadUrl?.takeIf(String::isNotBlank)?.let { cached ->
+                if (!SongUrlResolver.isPoisonOrMismatch(cached, musicNoFromFile)) return cached
+                song.downloadUrl = null
+            }
         }
         return SongApiClient.getSongDownloadUrl(musicNo).orEmpty().also { url ->
             // 请求源 = 本次点歌实际命中的源(JS 上报); 取不到时留空。
