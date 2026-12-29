@@ -41,6 +41,7 @@ class KtvStore {
     @JvmField var voiceEngineVolume = 70
     @JvmField var lightMode = "自动"
     @JvmField var audioDelayMs = 0
+    @JvmField var hardwareDecode = false
     @JvmField var screenBrightness = 80
     @JvmField var screenMode = "适应屏幕"
     @JvmField var doubleScreenEnabled = false
@@ -96,6 +97,7 @@ class KtvStore {
             voiceEngineVolume = root.optInt("voiceEngineVolume", 70)
             lightMode = root.optString("lightMode", "自动")
             audioDelayMs = root.optInt("audioDelayMs", 0)
+            hardwareDecode = root.optBoolean("hardwareDecode", false)
             screenBrightness = root.optInt("screenBrightness", 80)
             screenMode = root.optString("screenMode", "适应屏幕")
             doubleScreenEnabled = root.optBoolean("doubleScreenEnabled", false)
@@ -168,6 +170,7 @@ class KtvStore {
                 put("voiceEngineVolume", voiceEngineVolume)
                 put("lightMode", lightMode)
                 put("audioDelayMs", audioDelayMs)
+                put("hardwareDecode", hardwareDecode)
                 put("screenBrightness", screenBrightness)
                 put("screenMode", screenMode)
                 put("doubleScreenEnabled", doubleScreenEnabled)

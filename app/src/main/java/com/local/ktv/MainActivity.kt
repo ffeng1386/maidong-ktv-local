@@ -457,6 +457,7 @@ class MainActivity : AppCompatActivity() {
     private var voiceEngineVolume = 70
     private var lightMode: String? = "自动"
     private var audioDelayMs = 0
+    private var hardwareDecode = false
     private var screenBrightness = 80
     private var screenMode = "适应屏幕"
     private var doubleScreenEnabled = false
@@ -9286,6 +9287,17 @@ class MainActivity : AppCompatActivity() {
                 SettingsEntry(R.drawable.ott_ic_download_setting, "开机清空下载列表", "开机时删除本地已下载歌曲并清理数据库状态", action = { clearDownloadsOnBoot = !clearDownloadsOnBoot; saveState() }, checked = clearDownloadsOnBoot),
                 SettingsEntry(R.drawable.ott_ic_tv_display_mode, "自动全屏", "设置多久未操作后自动进入全屏", "设置间隔") { showAutoFullscreenDialog() },
                 SettingsEntry(R.drawable.ott_ic_play, "音画同步") { showAudioSyncDialog() },
+                SettingsEntry(
+                    R.drawable.ott_ic_play,
+                    "硬件解码",
+                    "用 MediaCodec 硬解视频，1080p 更流畅；旧 MPEG-TS 文件如花屏请关闭",
+                    action = {
+                        hardwareDecode = !hardwareDecode
+                        KtvPlaybackEngine.hardwareDecode = hardwareDecode
+                        saveState()
+                    },
+                    checked = hardwareDecode,
+                ),
                 SettingsEntry(R.drawable.ott_ic_marquee_setting, "歌曲片头字幕", action = { songTitleSubtitleEnabled = !songTitleSubtitleEnabled; saveState() }, checked = songTitleSubtitleEnabled),
             )
             3 -> listOf(
@@ -10764,6 +10776,7 @@ class MainActivity : AppCompatActivity() {
         store.voiceEngineVolume = voiceEngineVolume
         store.lightMode = lightMode!!
         store.audioDelayMs = audioDelayMs
+        store.hardwareDecode = hardwareDecode
         store.screenBrightness = screenBrightness
         store.screenMode = screenMode
         store.doubleScreenEnabled = doubleScreenEnabled
@@ -10834,6 +10847,8 @@ class MainActivity : AppCompatActivity() {
         voiceEngineVolume = store.voiceEngineVolume
         lightMode = store.lightMode
         audioDelayMs = store.audioDelayMs
+        hardwareDecode = store.hardwareDecode
+        KtvPlaybackEngine.hardwareDecode = hardwareDecode
         screenBrightness = store.screenBrightness
         screenMode = store.screenMode
         doubleScreenEnabled = store.doubleScreenEnabled

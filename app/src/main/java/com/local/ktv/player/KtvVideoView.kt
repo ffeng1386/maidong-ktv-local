@@ -107,9 +107,12 @@ private class KtvSurfaceView(context: Context) : SurfaceView(context) {
 }
 
 class KtvPlaybackEngine(context: Context) {
-    private companion object {
-        const val TAG = "KtvPlaybackEngine"
-        const val FFP_PROP_FLOAT_PLAYBACK_PITCH = 10008
+    companion object {
+        private const val TAG = "KtvPlaybackEngine"
+        private const val FFP_PROP_FLOAT_PLAYBACK_PITCH = 10008
+
+        /** 设置里的「硬件解码」开关；true 时用 MediaCodec 硬解视频。 */
+        @JvmField var hardwareDecode = false
     }
 
     private var ijkPlayer: IjkMediaPlayer? = null
@@ -201,10 +204,13 @@ class KtvPlaybackEngine(context: Context) {
 
     private fun prepareIjkPlayer(player: IjkMediaPlayer, uri: Uri) {
         player.reset()
-        configure(player)
-        targetView?.currentHolder()?.takeIf { it.surface?.isValid == true }?.let(player::setDisplay)
         val source = if (uri.scheme.equals("file", true)) uri.path.orEmpty() else uri.toString()
-        Log.i(TAG, "prepare source=$source surface=${targetView?.currentHolder()?.surface?.isValid == true}")
+        // 硬解只给「本地設置」的 .mp4 等本地歌曲；旧 KTV 的线上曲目、以及已下载到本地的 .ts 一律不启用 MediaCodec。
+        val localSource = source.startsWith(com.local.ktv.AppPaths.importDir.absolutePath) &&
+            !source.endsWith(".ts", ignoreCase = true)
+        configure(player, localSource)
+        targetView?.currentHolder()?.takeIf { it.surface?.isValid == true }?.let(player::setDisplay)
+        Log.i(TAG, "prepare source=$source local=$localSource surface=${targetView?.currentHolder()?.surface?.isValid == true}")
         player.setDataSource(source)
         player.prepareAsync()
     }
@@ -342,7 +348,7 @@ class KtvPlaybackEngine(context: Context) {
             .getOrNull()
     }
 
-    private fun configure(player: IjkMediaPlayer) {
+    private fun configure(player: IjkMediaPlayer, localSource: Boolean) {
         player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "start-on-prepared", 0L)
         player.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "skip_loop_filter", 48L)
         // The switch path seeks the newly opened audio stream back to the
@@ -360,8 +366,10 @@ class KtvPlaybackEngine(context: Context) {
         player.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize", 1_048_576L)
         // Old KTV MPEG-TS files corrupt reference frames in emulator/device OMX decoders.
         // Keep the whole playback path on IJK's bundled FFmpeg decoder.
-        player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", 0L)
-        player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", 0L)
+        // 设置里的「硬件解码」只对本地設置歌曲（import 目录 .mp4）生效；旧 KTV 曲目（含已下载的 .ts）照旧走 FFmpeg 软解。默认仍走 FFmpeg 软解。
+        val useMediaCodec = hardwareDecode && localSource
+        player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec", if (useMediaCodec) 1L else 0L)
+        player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-all-videos", if (useMediaCodec) 1L else 0L)
         player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-auto-rotate", 0L)
         player.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "mediacodec-handle-resolution-change", 0L)
         player.setAudioStreamType(AudioManager.STREAM_MUSIC)
