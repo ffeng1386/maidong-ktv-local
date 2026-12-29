@@ -374,6 +374,17 @@ class MainActivity : AppCompatActivity() {
     private val browseCountCache = object : LinkedHashMap<String, Int>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > 24
     }
+    // 快速搜尋結果緩存(LRU 24 條 = 查詢+頁碼): 原本每次翻頁/重搜都串行跑
+    // 搜歌+搜歌手+計數三條查詢先刷畫面。曲庫刷新時同 browse 緩存一齊清空。
+    private data class QuickSearchResult(
+        val songs: List<Song>,
+        val singers: List<Array<String?>>,
+        val total: Int,
+    )
+    private val quickSearchCache = object : LinkedHashMap<String, QuickSearchResult>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, QuickSearchResult>?): Boolean =
+            size > 24
+    }
     private val browseRequestsInFlight = HashSet<BrowseCacheKey>()
     private val browseDisplayRequests = HashMap<BrowseCacheKey, Int>()
     private var searchScope = "song"
@@ -6723,6 +6734,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshLibrary(after: Runnable?) {
         // 曲库变化后远程搜索结果缓存立即失效，避免还搜到已隐藏/已删除的歌。
         remoteSearchCache.clear()
+        synchronized(quickSearchCache) { quickSearchCache.clear() }
         busy(true, "正在扫描曲库...")
         io.execute(Runnable {
             val locals = library.scanLocal().size
@@ -8822,6 +8834,11 @@ class MainActivity : AppCompatActivity() {
         val requestVersion = ++browseRequestVersion
         val requestedPage = browsePage
         val requestedQuery = query.trim()
+        val cacheKey = requestedQuery + "\u0001" + requestedPage
+        synchronized(quickSearchCache) { quickSearchCache[cacheKey] }?.let { cached ->
+            applyQuickSearchPage(cached, requestVersion, requestedPage, requestedQuery)
+            return
+        }
         io.execute {
             val songs = if (requestedQuery.isEmpty()) {
                 library.muse.hotSongs(requestedPage * 6, 6)
@@ -8833,35 +8850,47 @@ class MainActivity : AppCompatActivity() {
             } else {
                 library.muse.searchSingers(requestedQuery, "", "", requestedPage * 4, 4)
             }
+            // songCount 已有曲庫層緩存; searchSongCount 有 cap 早停, 總數語義不變。
             val total = if (requestedQuery.isEmpty()) {
                 library.muse.songCount()
             } else {
                 library.muse.searchSongCount(requestedQuery)
             }
-            main.post {
-                if (requestVersion != browseRequestVersion || browseMode != "quick" ||
-                    browsePage != requestedPage || activeSearchQuery != requestedQuery
-                ) return@post
-                browseTotalCount = total
-                browseTotalPages = (total + 5) / 6
-                visibleSongs.clear()
-                visibleSongs.addAll(songs)
-                visibleSingers.clear()
-                visibleSingers.addAll(singers)
-                songList?.apply {
-                    dividerHeight = 0
-                    adapter = QuickSearchAdapter(
-                        this@MainActivity,
-                        singers,
-                        songs,
-                        onSingerClick = { singer -> loadSingerSongs(singer.getOrNull(0), singer.getOrNull(1)) },
-                        onSongClick = { song -> addToQueue(song) },
-                        onSongMore = { song -> showSongActions(song) },
-                    )
-                }
-                updatePageInfo()
+            val result = QuickSearchResult(songs, singers, total)
+            if (library.muse.isAvailable()) {
+                synchronized(quickSearchCache) { quickSearchCache[cacheKey] = result }
             }
+            main.post { applyQuickSearchPage(result, requestVersion, requestedPage, requestedQuery) }
         }
+    }
+
+    private fun applyQuickSearchPage(
+        result: QuickSearchResult,
+        requestVersion: Int,
+        requestedPage: Int,
+        requestedQuery: String,
+    ) {
+        if (requestVersion != browseRequestVersion || browseMode != "quick" ||
+            browsePage != requestedPage || activeSearchQuery != requestedQuery
+        ) return
+        browseTotalCount = result.total
+        browseTotalPages = (result.total + 5) / 6
+        visibleSongs.clear()
+        visibleSongs.addAll(result.songs)
+        visibleSingers.clear()
+        visibleSingers.addAll(result.singers)
+        songList?.apply {
+            dividerHeight = 0
+            adapter = QuickSearchAdapter(
+                this@MainActivity,
+                result.singers,
+                result.songs,
+                onSingerClick = { singer -> loadSingerSongs(singer.getOrNull(0), singer.getOrNull(1)) },
+                onSongClick = { song -> addToQueue(song) },
+                onSongMore = { song -> showSongActions(song) },
+            )
+        }
+        updatePageInfo()
     }
 
     /**
@@ -10291,6 +10320,7 @@ class MainActivity : AppCompatActivity() {
         catalogRefreshPending = false
         synchronized(browsePageCache) { browsePageCache.clear() }
         synchronized(browseCountCache) { browseCountCache.clear() }
+        synchronized(quickSearchCache) { quickSearchCache.clear() }
         busy(false, "曲库加载完成")
         when {
             browseMode == "singer_list" -> loadSingerList(browseParam)
