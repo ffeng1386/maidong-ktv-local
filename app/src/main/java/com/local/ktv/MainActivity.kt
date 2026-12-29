@@ -9290,7 +9290,7 @@ class MainActivity : AppCompatActivity() {
                 SettingsEntry(
                     R.drawable.ott_ic_play,
                     "硬件解码",
-                    "用 MediaCodec 硬解视频，1080p 更流畅；旧 MPEG-TS 文件如花屏请关闭",
+                    "用 MediaCodec 硬解本地歌曲视频，1080p 更流畅",
                     action = {
                         hardwareDecode = !hardwareDecode
                         KtvPlaybackEngine.hardwareDecode = hardwareDecode
