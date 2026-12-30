@@ -83,38 +83,62 @@ object IgebaApiClient {
         val reason: String,
     )
 
-    /** 取下載地址；session 過期（未登录/空 FileUrl）自動重新登入再取一次。 */
+    /** 取下載地址：每首先 NOTIFY_MYORDER 再取址（授權綁當前點歌，第二首唔通知會被拒）；
+     *  取址失敗/403/空 FileUrl 即強制重登一次再取，唔等恢復第 3 次。 */
     fun address(songNumber: String): MediaAddress {
-        require(songNumber.matches(Regex("\\d{1,16}"))) { "缺少有效的 i歌霸歌曲編號" }
+        require(songNumber.matches(Regex("\\d{1,16}"))) { "取址階段失敗：缺少有效的 i歌霸歌曲編號" }
         var userId = IgebaAccount.ensureLoggedIn()
         repeat(2) { attempt ->
-            val result = post(
-                "GET_SONGADDR",
-                JSONObject().put("UserId", userId).put("SongNumber", songNumber),
-                address = true,
-            )
+            try {
+                notifyOrder(songNumber)
+            } catch (error: IOException) {
+                if (attempt == 0 && isAuthRejected(error)) {
+                    userId = IgebaAccount.forceRelogin()
+                    runCatching { notifyOrder(songNumber) }
+                }
+                // 通知失敗唔終局：繼續取址，取址結果先係準。
+            }
+            val result = try {
+                post(
+                    "GET_SONGADDR",
+                    JSONObject().put("UserId", userId).put("SongNumber", songNumber),
+                    address = true,
+                )
+            } catch (error: IOException) {
+                if (attempt == 0 && isAuthRejected(error)) {
+                    userId = IgebaAccount.forceRelogin()
+                    return@repeat
+                }
+                throw IOException("取址階段失敗：${error.message}", error)
+            }
             val rights = result.optJSONObject("Rights")
-                ?: throw IOException("i歌霸取址未返回權限狀態：${result.toString().take(160)}")
+                ?: throw IOException("取址階段失敗：i歌霸未返回權限狀態：${result.toString().take(160)}")
             val code = rights.optInt("Code", Int.MIN_VALUE)
             val reason = rights.optString("Reason")
             val url = result.optString("FileUrl")
             if (url.startsWith("http://") || url.startsWith("https://")) {
                 if (code != 0 && code != 1) {
-                    throw IOException("i歌霸未提供播放權限（Code=$code）：$reason")
+                    throw IOException("取址階段失敗：i歌霸未提供播放權限（Code=$code）：$reason")
                 }
                 return MediaAddress(songNumber, url, result.optInt("VoiceChannel", 0), code, reason)
             }
             // 實測：未登入/過期回 Rights.Code=0、Reason=未登录、FileUrl 空。
-            if (attempt == 0 && (reason.contains("未登录") || reason.contains("未登入"))) {
+            if (attempt == 0) {
                 userId = IgebaAccount.forceRelogin()
             } else {
                 throw IOException(
-                    "i歌霸未返回下載地址（Code=$code" +
+                    "取址階段失敗：i歌霸未返回下載地址（Code=$code" +
                         (if (reason.isNotBlank()) "：$reason" else "，請先在設置登入 i歌霸賬號") + "）",
                 )
             }
         }
-        throw IOException("i歌霸未返回下載地址（重新登入後仍失敗，請在設置重新登入）")
+        throw IOException("取址階段失敗：重新登入後仍無下載地址，請在設置重新登入")
+    }
+
+    private fun isAuthRejected(error: IOException): Boolean {
+        val message = error.message.orEmpty()
+        return message.contains("HTTP 401") || message.contains("HTTP 403") ||
+            message.contains("未登录") || message.contains("未登入")
     }
 
     /**

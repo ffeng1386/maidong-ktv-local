@@ -5804,16 +5804,19 @@ class MainActivity : AppCompatActivity() {
                 main.post(Runnable {
                     val wasPendingQueue = pendingQueueSongIds.remove(stableId(song))
                     if (currentSong != null && currentSong!!.equals(song)) playbackPreparing = false
-                    for (task in downloads) {
-                        if (task.song === song || task.song.id != null && task.song.id == song.id) {
-                            task.state = "失败:" + error
-                            break
-                        }
-                    }
+                    val failedTask = downloads.firstOrNull { stableId(it.song) == stableId(song) }
+                        ?: DownloadTask(song).also { downloads.add(it) }
+                    failedTask.state = "失败：" + error
                     refreshSongAdapter()
                     if (currentTabIndex == 6) loadDownloadedList()
                     if (currentSong?.equals(song) == true) hideDownloadProgress()
-                    if (wasPendingQueue) toast("下载失败，未加入已点：${song.title}")
+                    // 錯誤代碼要 show 出來：dialog 顯示階段+HTTP+理由+已下載字節，
+                    // 唔好只 toast「下載失敗」（toast 短、仲會截斷）。
+                    AlertDialog.Builder(this)
+                        .setTitle("下载失败：${song.title}")
+                        .setMessage(error + if (wasPendingQueue) "\n（未加入已点）" else "")
+                        .setPositiveButton("知道了", null)
+                        .showForTv()
                 })
             }
         })

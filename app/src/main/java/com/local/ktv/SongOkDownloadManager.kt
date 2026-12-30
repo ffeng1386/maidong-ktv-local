@@ -258,7 +258,7 @@ object SongOkDownloadManager {
 
                 // 開一段 Range 連接：只認 206，錯誤帶 HTTP code + 服務器原文。
                 // 回傳 (expected 字節數, rangeTotal 或 -1)；body 由調用方流式讀。
-                fun openRange(start: Long, wireEnd: Long): Triple<java.net.HttpURLConnection, Long, Long> {
+                fun openRange(start: Long, wireEnd: Long, stage: String = "分段"): Triple<java.net.HttpURLConnection, Long, Long> {
                     val connection =
                         java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection
                     connection.connectTimeout = 15_000
@@ -279,7 +279,7 @@ object SongOkDownloadManager {
                         connection.disconnect()
                         throw ChunkHttpException(
                             code,
-                            "HTTP $code" + if (detail.isNotEmpty()) "：$detail"
+                            "$stage 階段失敗：HTTP $code" + if (detail.isNotEmpty()) "：$detail"
                             else "：" + connection.responseMessage.orEmpty(),
                         )
                     }
@@ -307,7 +307,7 @@ object SongOkDownloadManager {
                 // probe 判 exclusive 節點 + 驗 MKV 魔數；回傳 probe 字節。
                 // 總長變化唔再終局拋錯：更新 total，超出先截斷（調用方處理）。
                 fun probe(): ByteArray {
-                    val (connection, expected, probeTotal) = openRange(0, 63)
+                    val (connection, expected, probeTotal) = openRange(0, 63, stage = "probe")
                     val data = try {
                         val buffer = ByteArray(expected.toInt())
                         var at = 0
@@ -349,7 +349,7 @@ object SongOkDownloadManager {
                     Log.w(TAG, "i歌霸分段被拒 ${error.message} ${song.title}，恢復第 $expiredAttempts 次")
                     return try {
                         Thread.sleep(minOf(30_000L, 2_000L * expiredAttempts))
-                        if (expiredAttempts == 3 || expiredAttempts == 8) IgebaAccount.forceRelogin()
+                        if (expiredAttempts == 1 || expiredAttempts == 8) IgebaAccount.forceRelogin()
                         if (musicNo != null) {
                             runCatching { IgebaApiClient.notifyOrder(musicNo) }
                         }
@@ -546,7 +546,7 @@ object SongOkDownloadManager {
                     if (isNetworkFailure(error as? Exception, 0)) networkFailed[key] = song
                     callbacks.remove(key)?.onDownloadFailed(
                         song,
-                        "下載失敗（已下 ${partial.length()} 字節，進度保留，重新點歌續傳）：${error.message}",
+                        "${error.message ?: "未知錯誤"}（已下載 ${partial.length()} 字節，進度保留，重新點歌續傳）",
                     )
                 }
             } finally {

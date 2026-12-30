@@ -87,9 +87,9 @@ object IgebaAccount {
         // 後登入覆蓋 session/cookie，先取址嘅地址即失效中途 403。
         session?.let { return@synchronized it.userId }
         val account = savedAccount()
-            ?: throw IOException("請先在設置登入 i歌霸賬號")
+            ?: throw IOException("登入階段失敗：請先在設置登入 i歌霸賬號")
         val password = savedPassword()
-            ?: throw IOException("請先在設置登入 i歌霸賬號")
+            ?: throw IOException("登入階段失敗：請先在設置登入 i歌霸賬號")
         login(account, password).userId
     }
 
@@ -129,7 +129,7 @@ object IgebaAccount {
             connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
             if (connection.responseCode !in 200..299) {
-                throw IOException("i歌霸登入 HTTP ${connection.responseCode}")
+                throw IOException("登入階段失敗：HTTP ${connection.responseCode}")
             }
             runCatching {
                 jar.put(
@@ -141,12 +141,12 @@ object IgebaAccount {
                 connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() },
             )
             if (result.optInt("Code", -1) <= 0) {
-                throw IOException(result.optString("Reason", "i歌霸登入失敗").take(160))
+                throw IOException("登入階段失敗：" + result.optString("Reason", "i歌霸登入失敗").take(160) + "（Code=${result.optInt("Code", -1)}）")
             }
             val user = result.optJSONObject("UserInfo")
-                ?: throw IOException("i歌霸登入響應缺少用戶信息")
+                ?: throw IOException("登入階段失敗：響應缺少用戶信息")
             val id = user.optLong("UserId", 0)
-            if (id <= 0) throw IOException("i歌霸登入響應缺少有效賬號編號")
+            if (id <= 0) throw IOException("登入階段失敗：響應缺少有效賬號編號")
             return Session(id, user.optString("NickName", "i歌霸用戶"), account)
         } finally {
             connection.disconnect()
