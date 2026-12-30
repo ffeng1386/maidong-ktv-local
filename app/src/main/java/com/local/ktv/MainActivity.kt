@@ -497,6 +497,7 @@ class MainActivity : AppCompatActivity() {
         val restoredState = runCatching {
             stateDatabase.restoreOrSeed(orderQueue!!, sangHistory)
         }.getOrElse { KtvStateDatabase.RestoredState(null, "idle") }
+        dedupeSangHistory()
         currentSong = restoredState.currentSong
         playWhenPrepared = restoredState.playbackState != "paused"
         runCatching {
@@ -1865,7 +1866,14 @@ class MainActivity : AppCompatActivity() {
         renderQueue()
     }
 
+    /** 已唱去重：同一首歌（stableId）只保留最新一條（列表頭部最新）。 */
+    private fun dedupeSangHistory() {
+        val seen = HashSet<String>()
+        sangHistory.removeAll { !seen.add(stableId(it)) }
+    }
+
     private fun showSang() {
+        dedupeSangHistory()
         setPage("已唱")
         content!!.removeAllViews()
         val panel = panel()
@@ -5774,10 +5782,14 @@ class MainActivity : AppCompatActivity() {
                         "downloadComplete song=${stableId(song)} pendingQueue=$shouldAddToQueue " +
                             "current=${currentSong?.let(::stableId)} preparing=$playbackPreparing path=$localPath",
                     )
-                    if (shouldAddToQueue) addReadySongToQueue(song)
+                    // 下載成功自動入已點（不論經點歌 pending 定直接按下載掣）；
+                    // 已在已點隊列或正在播同一首就唔重複加。
+                    val alreadyQueued = orderQueue!!.any { stableId(it) == stableId(song) }
+                    val isCurrentSong = currentSong?.let { stableId(it) == stableId(song) } == true
+                    if (!alreadyQueued && !isCurrentSong) addReadySongToQueue(song)
                     if (currentTabIndex == 6) loadDownloadedList()
                     if (currentSong?.equals(song) == true && playbackPreparing) hideDownloadProgress()
-                    if (!shouldAddToQueue && currentSong?.equals(song) == true && playbackPreparing) {
+                    if (isCurrentSong && playbackPreparing) {
                         switchToLocalPlayback(song)
                     }
                 })
@@ -5908,6 +5920,7 @@ class MainActivity : AppCompatActivity() {
         // 移除当前歌曲进已唱列表。按稳定 ID 匹配,避免对象实例不同导致移不掉而重复播放同一首。
         val current = currentSong
         if (current != null) {
+            sangHistory.removeAll { stableId(it) == stableId(current) }
             sangHistory.add(0, current)
             recordScore(current)
             removeFromQueueByStableId(current)
@@ -9125,6 +9138,7 @@ class MainActivity : AppCompatActivity() {
      * 加载已唱历史 (Tab 5)
      */
     private fun loadSangHistory() {
+        dedupeSangHistory()
         currentTabIndex = 5
         showSubPageShell("主页 / 已唱")
         setupTabs()
@@ -10728,7 +10742,7 @@ class MainActivity : AppCompatActivity() {
      * 添加歌曲到已点列表
      */
     private fun addToQueue(song: Song) {
-        if (orderQueue!!.contains(song)) {
+        if (orderQueue!!.any { stableId(it) == stableId(song) }) {
             toast("已在列表中: " + song.title)
             return
         }
@@ -10749,7 +10763,7 @@ class MainActivity : AppCompatActivity() {
         hasPlayableLocalFile(song) || SongOkDownloadManager.isDownloaded(song)
 
     private fun addReadySongToQueue(song: Song) {
-        if (orderQueue!!.contains(song)) return
+        if (orderQueue!!.any { stableId(it) == stableId(song) }) return
         val wasQueueEmpty = orderQueue!!.isEmpty()
         orderQueue.add(song)
         song.playCount++
