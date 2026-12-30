@@ -13,27 +13,22 @@ import java.util.Locale
  * UI、搜尋、播放邏輯唔使改。失敗保留上一份目錄；本地已下載歌曲檔案唔受影響。
  */
 object IgebaCatalogSync {
-    private const val SIZE = 1000
+    // PageSize 上限 200（2026-12-29 實測 500/1000 回 HTTP 403）
+    private const val SIZE = 200
     @Volatile private var pinyinChars: JSONObject? = null
-
-    fun fetchRemoteVersion(): String? = runCatching {
-        val r = IgebaApiClient.songs(1, 1)
-        r.getJSONArray("List").getJSONObject(0).getString("SongNumber") + ":" +
-            r.getJSONObject("Page").getString("RecordCount")
-    }.getOrNull()
 
     fun download(context: Context, onProgress: (Int, String?) -> Unit): Result<File> = runCatching {
         loadPinyin(context)
-        val version = fetchRemoteVersion() ?: error("無法連接 i歌霸目錄")
+        // i歌霸無遠端版本接口：直接分頁全量同步，失敗拋真實異常（HTTP code/伺服器說明）。
         val target = AppPaths.databaseFile
         target.parentFile?.mkdirs()
+        var totalSongs = 0
         val temporary = File(target.parentFile, "igeba_catalog.sync")
         temporary.delete()
         val db = SQLiteDatabase.openOrCreateDatabase(temporary, null)
         try {
             schema(db)
             val singerIds = linkedMapOf<String, String>()
-            var totalSongs = 0
             db.beginTransaction()
             try {
                 // 歌手（package type 1）
@@ -130,7 +125,7 @@ object IgebaCatalogSync {
                     }
                 }
                 insert(db, "meta", ContentValues().apply { put("key", "provider"); put("value", "igeba") })
-                insert(db, "meta", ContentValues().apply { put("key", "remote_version"); put("value", version) })
+                insert(db, "meta", ContentValues().apply { put("key", "remote_version"); put("value", "igeba-$totalSongs") })
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
@@ -155,7 +150,7 @@ object IgebaCatalogSync {
             error("無法安裝 i歌霸曲庫")
         }
         backup.delete()
-        File(target.parentFile, "db_version.txt").writeText(version)
+        File(target.parentFile, "db_version.txt").writeText("igeba-$totalSongs")
         onProgress(100, "i歌霸曲庫就緒")
         target
     }

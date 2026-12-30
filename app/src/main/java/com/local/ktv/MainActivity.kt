@@ -695,32 +695,20 @@ class MainActivity : AppCompatActivity() {
             val syncDue = DatabaseBootstrapper.isSyncDue()
             if (!ok || syncDue) {
                 val reason = if (!ok) "本地曲库不可用" else "已到 ${DatabaseBootstrapper.SYNC_TTL_DAYS} 天同步时效"
-                Log.i(TAG, "触发曲库服务器同步：$reason")
-                val remoteVersion = DatabaseBootstrapper.fetchRemoteVersion()
-                if (remoteVersion != null) {
-                    val localVersion = DatabaseBootstrapper.getLocalDbVersion()
-                    if (!ok || remoteVersion != localVersion) {
-                        library.muse.close()
-                        val result = DatabaseBootstrapper.download(::showDatabaseDownloadProgress)
-                        bootstrapError = result.exceptionOrNull()
-                        ok = result.isSuccess && library.muse.open()
-                        if (!ok) {
-                            // A failed online update must not make an existing local catalog unusable.
-                            usedOldDatabase = library.muse.open()
-                            ok = usedOldDatabase
-                        }
-                    } else {
-                        // 版本一致：本次已完成有效校验，重置时效起点。
-                        DatabaseBootstrapper.markSynced()
-                    }
-                } else {
-                    // 取远端版本失败 = i歌霸目錄連唔上。
-                    // 以前这里只写 logcat 且不设 bootstrapError，界面只会显示兜底的
-                    // 「未找到可用曲库」，远程日志里也什么都看不到 —— 排查非常困难。
-                    bootstrapError = IllegalStateException("无法连接曲库服务器（获取远端版本失败）")
-                    Log.w(TAG, "曲库同步到期，但获取远端版本失败，本次继续使用本地曲库")
+                Log.i(TAG, "触发 i歌霸曲库同步：$reason")
+                // i歌霸無遠端版本接口，唔做版本檢查：直接分頁全量同步，
+                // 失敗 bootstrapError 帶真實原因（HTTP code/伺服器說明/異常）。
+                library.muse.close()
+                val result = DatabaseBootstrapper.download(::showDatabaseDownloadProgress)
+                bootstrapError = result.exceptionOrNull()
+                ok = result.isSuccess && library.muse.open()
+                if (!ok) {
+                    // 同步失敗唔可以令已有本地目錄變到用唔到。
+                    usedOldDatabase = library.muse.open()
+                    ok = usedOldDatabase
                     MiliLog.warn(
-                        "DB-SYNC fetchRemoteVersion=null localDbOk=$ok syncDue=$syncDue " +
+                        "DB-SYNC igeba sync failed localDbOk=$ok syncDue=$syncDue " +
+                            "error=${bootstrapError?.message} " +
                             "sdk=${android.os.Build.VERSION.SDK_INT} root=${AppPaths.root.absolutePath}",
                     )
                 }
@@ -736,7 +724,7 @@ class MainActivity : AppCompatActivity() {
                     refreshLibrary {
                         showDatabaseLoading(false, "", null)
                         showHomePage()
-                        if (usedOldDatabase && bootstrapError != null) toast("曲库更新失败，已使用本地曲库")
+                        if (usedOldDatabase && bootstrapError != null) toast("曲库更新失败，已使用本地曲库：${bootstrapError?.message.orEmpty()}")
                         if (catalogRefreshPending) refreshCurrentCatalogPage()
                         // 启动自动随机播放: 仅当启动时无恢复播放/空队列且允许顺序播放时触发一次。
                         if (startupRandomPending) {
@@ -9364,27 +9352,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun forceDatabaseSync() {
-        showDatabaseLoading(true, "正在检查曲库更新...", null)
+        // 手動同步 = 直接全量同步（i歌霸無遠端版本接口，唔做版本檢查）。
+        showDatabaseLoading(true, "正在同步 i歌霸曲库...", null)
         io.execute {
-            val remoteVersion = DatabaseBootstrapper.fetchRemoteVersion()
-            if (remoteVersion == null) {
-                main.post {
-                    showDatabaseLoading(false, "", null)
-                    toast("检查失败：无法连接曲库服务器")
-                    showSettingsSection(1, false)
-                }
-                return@execute
-            }
-            val localVersion = DatabaseBootstrapper.getLocalDbVersion()
-            if (library.muse.isAvailable() && remoteVersion == localVersion) {
-                DatabaseBootstrapper.markSynced()
-                main.post {
-                    showDatabaseLoading(false, "", null)
-                    toast("曲库已是最新版本")
-                    showSettingsSection(1, false)
-                }
-                return@execute
-            }
             library.muse.close()
             val result = DatabaseBootstrapper.download(::showDatabaseDownloadProgress)
             val ok = result.isSuccess && library.muse.open()
@@ -9394,7 +9364,11 @@ class MainActivity : AppCompatActivity() {
                     toast("曲库同步完成")
                     showSettingsSection(1, false)
                 } else {
-                    showDatabaseLoadingFailure("曲库同步失败：${result.exceptionOrNull()?.message.orEmpty()}")
+                    val reopened = library.muse.open()
+                    showDatabaseLoadingFailure(
+                        "曲库同步失败：${result.exceptionOrNull()?.message.orEmpty().ifBlank { "未知错误" }}" +
+                            if (reopened) "（已继续使用本地曲库）" else "",
+                    )
                 }
             }
         }

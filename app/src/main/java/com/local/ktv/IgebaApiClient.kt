@@ -16,6 +16,21 @@ object IgebaApiClient {
     const val USER_AGENT = "Mozilla/3.0 (compatible; Indy Library)"
 
     fun post(command: String, params: JSONObject, address: Boolean = false): JSONObject {
+        // 目錄查詢（cloud）可安全重試：分頁同步幾百次請求，偶發 403/超時唔應該
+        // 成個同步失敗。登入/取址（address）唔重試，避免重複登入。
+        var lastError: IOException? = null
+        repeat(if (address) 1 else 3) { attempt ->
+            try {
+                return postOnce(command, params, address)
+            } catch (error: IOException) {
+                lastError = error
+                if (attempt < 2) Thread.sleep(2_000L * (attempt + 1))
+            }
+        }
+        throw lastError ?: IOException("i歌霸接口請求失敗")
+    }
+
+    private fun postOnce(command: String, params: JSONObject, address: Boolean): JSONObject {
         val form = linkedMapOf(
             "VER" to if (address) "10.0" else "6",
             "CMD" to command,
@@ -35,14 +50,24 @@ object IgebaApiClient {
             IgebaAccount.attach(connection)
             connection.outputStream.use { it.write(body) }
             if (connection.responseCode !in 200..299) {
-                throw IOException("i歌霸接口 HTTP ${connection.responseCode}")
+                val detail = runCatching {
+                    connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?.trim()?.take(120)
+                }.getOrNull().orEmpty()
+                throw IOException(
+                    "i歌霸接口 $command HTTP ${connection.responseCode}" +
+                        if (detail.isNotEmpty()) "：$detail" else "",
+                )
             }
             IgebaAccount.receive(connection)
             val result = JSONObject(
                 connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() },
             )
             if (result.has("Result") && result.optInt("Result") < 0) {
-                throw IOException(result.optString("Description", "i歌霸拒絕請求"))
+                throw IOException(
+                    "i歌霸接口 $command 被拒（Result=${result.optInt("Result")}）：" +
+                        result.optString("Description", "無說明"),
+                )
             }
             return result
         } finally {
@@ -80,13 +105,13 @@ object IgebaApiClient {
     }
 
     fun songs(page: Int, pageSize: Int, filter: JSONObject = JSONObject()): JSONObject {
+        // 2026-12-29 實測：空 Filter {} 被伺服器拒（Result=-1「请使用鸿蒙客户端」），
+        // Filter 非空先回全量目錄（82,209 首）；PageSize 上限 200，500/1000 回 HTTP 403。
+        val effectiveFilter = if (filter.length() == 0) JSONObject().put("Type", 0) else filter
         val params = JSONObject()
             .put("UserId", 0)
-            .put("Filter", filter)
-            .put("Page", JSONObject().put("PageNo", page).put("PageSize", pageSize))
-        if (filter.length() == 0 && pageSize == 1000) {
-            params.put("Order", org.json.JSONArray().put(JSONObject().put("SongName", 0)))
-        }
+            .put("Filter", effectiveFilter)
+            .put("Page", JSONObject().put("PageNo", page).put("PageSize", pageSize.coerceAtMost(200)))
         return post("GET_SONGS", params)
     }
 
@@ -94,6 +119,6 @@ object IgebaApiClient {
         post(
             "GET_PACGS",
             JSONObject().put("PackageType", type).put("Filter", "")
-                .put("Page", JSONObject().put("PageNo", page).put("PageSize", pageSize)),
+                .put("Page", JSONObject().put("PageNo", page).put("PageSize", pageSize.coerceAtMost(200))),
         )
 }

@@ -12,7 +12,7 @@ import java.util.Locale
  * 本類負責同步時效、版本文件與可讀錯誤包裝。
  *
  * 同步时效：默认 **30 天**（[SYNC_TTL_DAYS]）。未到期时启动不联网同步，直接用
- * 本地曲库；到期后才向服务器查询版本并在有更新时下载。
+ * 本地曲库；到期后直接全量同步（i歌霸無遠端版本接口）。
  */
 object DatabaseBootstrapper {
     private const val TAG = "DatabaseBootstrapper"
@@ -22,7 +22,6 @@ object DatabaseBootstrapper {
     private const val SYNC_TTL_MS = SYNC_TTL_DAYS * 24L * 60 * 60 * 1000
     private const val DAY_MS = 24L * 60 * 60 * 1000
 
-    private val versionFile: File get() = File(MuseDatabase.defaultDbFile().parentFile, "db_version.txt")
     private val syncStampFile: File get() = File(MuseDatabase.defaultDbFile().parentFile, "db_sync_at.txt")
 
     /** 上次成功同步(或成功校验为最新)的时间戳(毫秒)；无记录返回 0。 */
@@ -57,13 +56,6 @@ object DatabaseBootstrapper {
         val days = (remaining + DAY_MS - 1) / DAY_MS
         return "$days 天后同步"
     }
-
-    /** 远端曲库版本（i歌霸）；失败返回 null。 */
-    fun fetchRemoteVersion(): String? = IgebaCatalogSync.fetchRemoteVersion()
-
-    fun getLocalDbVersion(): String? = runCatching {
-        versionFile.takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
-    }.getOrNull()
 
     /** 下载曲库：仅 i歌霸同步源；成功后记录同步时间(重置 30 天时效)。 */
     fun download(onProgress: (Int, String?) -> Unit): Result<File> {
