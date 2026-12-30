@@ -57,6 +57,15 @@ object RandomPlayQueue {
     /** 某首在本会话内播放完毕的次数。 */
     fun playCount(id: String): Int = playCounts[id] ?: 0
 
+    /** 删除歌曲时同步移出公放清单（待播/本轮已播/已知），唔再 loop 到。 */
+    fun remove(song: Song) {
+        val id = KtvStore.stableId(song)
+        pending.removeAll { KtvStore.stableId(it) == id }
+        playedIds.remove(id)
+        knownIds.remove(id)
+        if (lastStartedId == id) lastStartedId = ""
+    }
+
     /** 这首是不是当前正在播的公放清单曲目。 */
     fun isCurrentTrack(song: Song): Boolean = KtvStore.stableId(song) == lastStartedId
 

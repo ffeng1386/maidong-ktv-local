@@ -6006,6 +6006,12 @@ class MainActivity : AppCompatActivity() {
                 }.onFailure { Log.w(TAG, "random candidates fallback failed", it) }
                 primeRandomCandidates()
             }
+            // 選歌前校驗文件存在：已刪/文件唔存在嘅跳過並清理 loop 名單同緩存。
+            val missingIds = localSongs.filterValues { !hasPlayableLocalFile(it) }.keys
+            missingIds.forEach { id ->
+                localSongs.remove(id)?.let { RandomPlayQueue.remove(it) }
+                randomCandidates.remove(id)
+            }
             val allLocalSongs = localSongs.values.toList()
             main.post {
                 if (requestSerial != randomLocalRequestSerial || orderQueue!!.isNotEmpty() || currentSong != null) {
@@ -6652,6 +6658,7 @@ class MainActivity : AppCompatActivity() {
         for (ids in store.playlistSongs.values) ids.remove(id)
         removeSongFromList(orderQueue!!, id)
         removeSongFromList(sangHistory, id)
+        purgeSongFromLoopAndQueue(song)
         saveState()
         refreshLibrary(Runnable {
             toast("已移除：" + song.title)
@@ -10577,6 +10584,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 删除歌曲时同步移出自動 loop/隨機名單同已點隊列。 */
+    private fun purgeSongFromLoopAndQueue(song: Song) {
+        val id = stableId(song)
+        randomCandidates.remove(id)
+        RandomPlayQueue.remove(song)
+        orderQueue?.removeAll { stableId(it) == id }
+        pendingQueueSongIds.remove(id)
+        updateOrderBadge()
+        persistRuntimeState()
+    }
+
     private fun deleteDownloadedSong(song: Song) {
         if (currentSong?.equals(song) == true) {
             toast("正在播放的歌曲不能删除")
@@ -10600,6 +10618,7 @@ class MainActivity : AppCompatActivity() {
                 runCatching { stateDatabase.removeDownload(song) }
                 main.post {
                     downloads.removeAll { stableId(it.song) == stableId(song) }
+                    purgeSongFromLoopAndQueue(song)
                     if (browseMode == "downloads") loadDownloadedList() else reloadCurrentBrowsePage()
                     toast("已删除本地文件")
                 }
