@@ -34,6 +34,8 @@ class Song {
     @JvmField var pOrigin: String? = null
     @JvmField var pAccomp: String? = null
     @JvmField var oModeChannels: String? = null
+    /** i歌霸取址返回嘅 VoiceChannel，原唱/伴唱切軌用（同 hongxang 一致保存）。 */
+    @JvmField var sourceVoiceChannel = 0
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -65,6 +67,7 @@ class Song {
         pOrigin?.let { put("pOrigin", it) }
         pAccomp?.let { put("pAccomp", it) }
         oModeChannels?.let { put("oModeChannels", it) }
+        put("sourceVoiceChannel", sourceVoiceChannel)
     }
 
     fun displayTitle(): String = "${title.orEmpty()}  -  ${singer.orEmpty()}"
@@ -129,6 +132,7 @@ class Song {
             originalUrl = firstNonEmpty(json.optString("originalUrl"), json.optString("vocalUrl"), json.optString("origUrl"))
             accompanyUrl = firstNonEmpty(json.optString("accompanyUrl"), json.optString("accompanimentUrl"), json.optString("伴奏Url"))
             lyricUrl = firstNonEmpty(json.optString("lyricUrl"), json.optString("lrcUrl"), json.optString("subtitleUrl"))
+            sourceVoiceChannel = json.optInt("sourceVoiceChannel", json.optInt("VoiceChannel", 0))
             remote = true
         }
 
@@ -163,6 +167,7 @@ class Song {
             pOrigin = json.optNullableString("pOrigin")
             pAccomp = json.optNullableString("pAccomp")
             oModeChannels = json.optNullableString("oModeChannels")
+            sourceVoiceChannel = json.optInt("sourceVoiceChannel", 0)
         }
 
         private fun JSONObject.optNullableString(key: String): String? =

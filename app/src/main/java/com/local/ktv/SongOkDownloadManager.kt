@@ -190,7 +190,9 @@ object SongOkDownloadManager {
         val musicNo = song.id?.takeIf { it.isNotBlank() } ?: musicNoFromFile
         // FileUrl 同登入 session 綁定、會過期，唔可以緩存重用，每次重新取址。
         song.downloadUrl = null
-        return SongApiClient.getSongDownloadUrl(musicNo).orEmpty().also { url ->
+        val address = musicNo?.let { SongApiClient.getSongAddress(it) }
+        if (address != null) song.sourceVoiceChannel = address.voiceChannel
+        return address?.url.orEmpty().also { url ->
             // 请求源 = 本次点歌实际命中的源(JS 上报); 取不到时留空。
             val srcHost = SongApiClient.lastSongSourceHost()
             if (url.isNotEmpty()) {
@@ -210,8 +212,12 @@ object SongOkDownloadManager {
     }
 
     /**
-     * i歌霸下載：FileUrl 整檔 GET 會 403，必須 2MiB Range 分段（2026-12-29 實測）。
-     * 限速約 440KB/s，一首約 10 分鐘；進度按已下字節回報，取消經 manuallyCanceled 標記。
+     * i歌霸下載（同 hongxang 一致，2026-12-29 對照）：
+     * - 先 probe bytes=0-63 判節點係 inclusive 定 exclusive 右端點，wireEnd 按節點調整；
+     * - 下載請求只帶 Range + Accept-Encoding: identity，唔帶 UA/cookie，只認 206；
+     * - 字節數以 Content-Range 為準，逐段讀滿聲明長度；
+     * - 403 expired：NOTIFY_MYORDER → 重新取址 → re-probe，第 3 次先重新登入，最多 3 次。
+     * 限速約 440KB/s，一首約 10 分鐘；進度按已下字節回報。
      */
     private fun startDownloadTask(song: Song, url: String, callback: DownloadCallback?, attempt: Int) {
         val key = songKey(song)
@@ -229,10 +235,114 @@ object SongOkDownloadManager {
                 var currentUrl = url
                 var downloadedBytes = if (partial.exists()) partial.length() else 0L
                 var total = -1L
+                var exclusive = false
                 var chunkFailures = 0
+                var expiredAttempts = 0
                 val chunk = 2L * 1024 * 1024
+                val musicNo = song.id?.takeIf { it.isNotBlank() }
+
+                // 一段 Range 請求：只帶 Range + Accept-Encoding，只認 206。
+                fun block(start: Long, wireEnd: Long): Pair<ByteArray, Long> {
+                    val connection =
+                        java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection
+                    try {
+                        connection.connectTimeout = 15_000
+                        connection.readTimeout = 30_000
+                        connection.setRequestProperty("Range", "bytes=$start-$wireEnd")
+                        connection.setRequestProperty("Accept-Encoding", "identity")
+                        val code = connection.responseCode
+                        if (code != 206) {
+                            val detail = runCatching {
+                                connection.errorStream?.use { input ->
+                                    val data = ByteArray(512)
+                                    val count = input.read(data)
+                                    if (count > 0) String(data, 0, count, Charsets.UTF_8) else ""
+                                }
+                            }.getOrNull().orEmpty()
+                            throw ChunkHttpException(
+                                code,
+                                if (detail.contains("expired", true)) "URL expired"
+                                else detail.trim().take(120).ifEmpty {
+                                    connection.responseMessage.orEmpty()
+                                },
+                            )
+                        }
+                        val rangeHeader = connection.getHeaderField("Content-Range").orEmpty()
+                        val match = Regex("bytes (\\d+)-(\\d+)/(\\d+)", RegexOption.IGNORE_CASE)
+                            .matchEntire(rangeHeader.trim())
+                            ?: throw java.io.IOException("分段響應缺少有效 Content-Range：$rangeHeader")
+                        val rangeStart = match.groupValues[1].toLong()
+                        val rangeEnd = match.groupValues[2].toLong()
+                        val rangeTotal = match.groupValues[3].toLong()
+                        require(rangeStart == start && rangeEnd >= rangeStart && rangeEnd < rangeTotal) {
+                            "媒體分段範圍不一致：$rangeHeader 期望起點 $start"
+                        }
+                        val expected = (rangeEnd - rangeStart + 1).toInt()
+                        val data = ByteArray(expected)
+                        connection.inputStream.use { input ->
+                            var at = 0
+                            while (at < expected) {
+                                if (manuallyCanceled.contains(key)) {
+                                    throw java.io.IOException("下載已取消")
+                                }
+                                val n = input.read(data, at, expected - at)
+                                if (n < 0) throw java.io.IOException("媒體分段不完整")
+                                at += n
+                            }
+                            if (input.read() != -1) throw java.io.IOException("分段長度超出聲明範圍")
+                        }
+                        return data to rangeTotal
+                    } finally {
+                        connection.disconnect()
+                    }
+                }
+
+                // probe 判 exclusive 節點 + 驗 MKV 魔數；回傳 probe 字節。
+                fun probe(): ByteArray {
+                    val (data, probeTotal) = block(0, 63)
+                    // inclusive 回 64 字節（end=63），exclusive 回 63 字節（end=62）。
+                    exclusive = when (data.size) {
+                        64 -> false
+                        63 -> true
+                        else -> throw java.io.IOException("無法識別歌源分段協議：probe ${data.size} 字節")
+                    }
+                    if (total > 0 && total != probeTotal) {
+                        throw java.io.IOException("更新地址後媒體長度發生變化")
+                    }
+                    if (data.size < 4 || data[0] != 0x1a.toByte() || data[1] != 0x45.toByte() ||
+                        data[2] != 0xdf.toByte() || data[3] != 0xa3.toByte()
+                    ) {
+                        throw java.io.IOException("歌源返回的不是已驗證的 MKV 媒體")
+                    }
+                    total = probeTotal
+                    return data
+                }
+
+                // 403 expired 恢復（hongxang IgebaDownloadRecovery）：最多 3 次，
+                // 第 1/3 次 NOTIFY_MYORDER，第 3 次重新登入，每次重新取址 + re-probe。
+                fun recoverExpired(error: ChunkHttpException): Boolean {
+                    if (error.code != 403 || !error.message.orEmpty().contains("expired", true) ||
+                        expiredAttempts >= 3
+                    ) return false
+                    expiredAttempts++
+                    Log.w(TAG, "i歌霸地址過期 ${song.title}，恢復第 $expiredAttempts 次")
+                    if (expiredAttempts == 3) IgebaAccount.forceRelogin()
+                    if ((expiredAttempts == 1 || expiredAttempts == 3) && musicNo != null) {
+                        IgebaApiClient.notifyOrder(musicNo)
+                    }
+                    val fresh = buildDownloadUrl(song, forceRefresh = true)
+                    if (fresh.isEmpty()) {
+                        throw java.io.IOException(SongApiClient.lastError ?: "重新取址失敗")
+                    }
+                    currentUrl = fresh
+                    probe()
+                    return true
+                }
+
                 java.io.RandomAccessFile(partial, "rw").use { out ->
-                    while (true) {
+                    // 首次 probe（403 expired 走恢復流程）。
+                    var probeBytes: ByteArray? = null
+                    while (probeBytes == null) {
                         if (manuallyCanceled.contains(key)) {
                             manuallyCanceled.remove(key)
                             partial.delete()
@@ -240,68 +350,45 @@ object SongOkDownloadManager {
                             callbacks.remove(key)
                             return@execute
                         }
-                        if (total > 0 && downloadedBytes >= total) break
                         try {
-                            val connection =
-                                java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection
-                            try {
-                                connection.connectTimeout = 15_000
-                                connection.readTimeout = 60_000
-                                connection.setRequestProperty("User-Agent", IgebaApiClient.USER_AGENT)
-                                connection.setRequestProperty(
-                                    "Range",
-                                    "bytes=$downloadedBytes-${downloadedBytes + chunk - 1}",
-                                )
-                                IgebaAccount.attach(connection)
-                                val code = connection.responseCode
-                                if (code != 206 && code != 200) {
-                                    val detail = runCatching {
-                                        connection.errorStream?.bufferedReader(Charsets.UTF_8)
-                                            ?.use { it.readText() }?.trim()?.take(120)
-                                    }.getOrNull().orEmpty()
-                                    throw ChunkHttpException(
-                                        code,
-                                        "i歌霸下載 HTTP $code" +
-                                            if (detail.isNotEmpty()) "：$detail" else "",
-                                    )
-                                }
-                                connection.getHeaderField("Content-Range")?.let { range ->
-                                    range.substringAfter('/').toLongOrNull()?.let { total = it }
-                                }
-                                if (code == 200 && downloadedBytes > 0) {
-                                    // 伺服器忽略 Range 回整檔：截斷重寫，唔可以拼喺續傳檔尾。
-                                    downloadedBytes = 0
-                                    out.setLength(0)
-                                }
-                                out.seek(downloadedBytes)
-                                var read = 0L
-                                connection.inputStream.use { input ->
-                                    val buffer = ByteArray(64 * 1024)
-                                    while (true) {
-                                        val n = input.read(buffer)
-                                        if (n < 0) break
-                                        out.write(buffer, 0, n)
-                                        read += n
-                                        downloadedBytes += n
-                                        if (total > 0) {
-                                            val value =
-                                                (downloadedBytes * 100 / total).toInt().coerceIn(0, 98)
-                                            if (progress[key] != value) {
-                                                progress[key] = value
-                                                cb?.onDownloadProgress(song, value)
-                                            }
-                                        }
-                                    }
-                                }
-                                chunkFailures = 0
-                                if (read == 0L) break
-                                if (code == 200) break
-                            } finally {
-                                connection.disconnect()
+                            probeBytes = probe()
+                        } catch (error: ChunkHttpException) {
+                            if (!recoverExpired(error)) throw error
+                        }
+                    }
+                    if (downloadedBytes > total) {
+                        downloadedBytes = 0
+                        out.setLength(0)
+                    }
+                    if (downloadedBytes == 0L) {
+                        out.seek(0)
+                        out.write(probeBytes)
+                        downloadedBytes = probeBytes.size.toLong()
+                    }
+                    while (downloadedBytes < total) {
+                        if (manuallyCanceled.contains(key)) {
+                            manuallyCanceled.remove(key)
+                            partial.delete()
+                            progress.remove(key)
+                            callbacks.remove(key)
+                            return@execute
+                        }
+                        try {
+                            val stopExclusive = minOf(total, downloadedBytes + chunk)
+                            val wireEnd = if (exclusive) stopExclusive else stopExclusive - 1
+                            val (data, _) = block(downloadedBytes, wireEnd)
+                            out.seek(downloadedBytes)
+                            out.write(data)
+                            downloadedBytes += data.size
+                            chunkFailures = 0
+                            val value = (downloadedBytes * 100 / total).toInt().coerceIn(0, 98)
+                            if (progress[key] != value) {
+                                progress[key] = value
+                                cb?.onDownloadProgress(song, value)
                             }
                         } catch (error: Exception) {
-                            // 逐段重試保留已下部分，唔好成首重下；403/416 多數係
-                            // FileUrl 過期或續傳位置失效，重新取址（416 截斷重下）。
+                            if (manuallyCanceled.contains(key)) continue
+                            if (error is ChunkHttpException && recoverExpired(error)) continue
                             chunkFailures++
                             Log.w(
                                 TAG,
@@ -309,14 +396,14 @@ object SongOkDownloadManager {
                                     "try=$chunkFailures: ${error.message}",
                             )
                             if (chunkFailures > MAX_RETRY_COUNT) throw error
-                            val httpCode = (error as? ChunkHttpException)?.code ?: 0
-                            if (httpCode == 416) {
+                            if ((error as? ChunkHttpException)?.code == 416) {
+                                // 續傳位置失效：截斷重下，probe 字節重新寫入。
                                 downloadedBytes = 0
                                 out.setLength(0)
-                            }
-                            if (httpCode == 403 || httpCode == 416) {
-                                val fresh = buildDownloadUrl(song, forceRefresh = true)
-                                if (fresh.isNotEmpty()) currentUrl = fresh
+                                val data = probe()
+                                out.seek(0)
+                                out.write(data)
+                                downloadedBytes = data.size.toLong()
                             }
                             Thread.sleep(1_500L * chunkFailures)
                         }
@@ -327,6 +414,12 @@ object SongOkDownloadManager {
                 cb?.onDownloadProgress(song, 99)
                 finalizeDownload(song, null, target, partial, callbacks.remove(key), attempt)
             } catch (error: Throwable) {
+                if (manuallyCanceled.remove(key)) {
+                    partial.delete()
+                    progress.remove(key)
+                    callbacks.remove(key)
+                    return@execute
+                }
                 Log.w(TAG, "i歌霸下載失敗 ${song.title}: ${error.message}")
                 if (attempt < MAX_RETRY_COUNT) {
                     retry(song, callbacks[key], attempt + 1, error.message ?: "download failed")

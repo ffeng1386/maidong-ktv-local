@@ -36,7 +36,17 @@ object SongApiClient {
             Log.w(TAG, "Synchronous request on main thread; i歌霸取址只許後台線程")
             return null
         }
-        return runCatching { IgebaApiClient.address(musicno).url }
+        return getSongAddress(musicno)?.url
+    }
+
+    /** 取址連 VoiceChannel 一齊回，俾 Song 保存切原唱/伴唱用。 */
+    @JvmStatic
+    fun getSongAddress(musicno: String): IgebaApiClient.MediaAddress? {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Log.w(TAG, "Synchronous request on main thread; i歌霸取址只許後台線程")
+            return null
+        }
+        return runCatching { IgebaApiClient.address(musicno) }
             .onSuccess { lastError = null }
             .onFailure {
                 lastError = it.message ?: "i歌霸取址失敗"

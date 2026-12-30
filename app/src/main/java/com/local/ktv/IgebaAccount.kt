@@ -117,11 +117,14 @@ object IgebaAccount {
         val connection = java.net.URL(IgebaApiClient.ADDRESS_URL).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
+            // 同 hongxang 一致：唔跟隨重定向、固定長度串流、readTimeout 30s。
+            connection.instanceFollowRedirects = false
             connection.connectTimeout = 15_000
-            connection.readTimeout = 40_000
+            connection.readTimeout = 30_000
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             connection.setRequestProperty("User-Agent", IgebaApiClient.USER_AGENT)
+            connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
             if (connection.responseCode !in 200..299) {
                 throw IOException("i歌霸登入 HTTP ${connection.responseCode}")

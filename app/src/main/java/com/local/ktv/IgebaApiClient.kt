@@ -117,6 +117,23 @@ object IgebaApiClient {
         throw IOException("i歌霸未返回下載地址（重新登入後仍失敗，請在設置重新登入）")
     }
 
+    /**
+     * 403 expired 恢復第一步（同 hongxang 一致）：通知服務器點歌清單，
+     * 之後重新取址先有下載授權。Orders 至少包含當前歌。
+     */
+    fun notifyOrder(songNumber: String) {
+        val userId = IgebaAccount.ensureLoggedIn()
+        post(
+            "NOTIFY_MYORDER",
+            JSONObject()
+                .put("UserId", userId)
+                .put("Action", 1)
+                .put("SongNumbers", songNumber)
+                .put("Orders", songNumber),
+            address = true,
+        )
+    }
+
     fun songs(page: Int, pageSize: Int, filter: JSONObject = JSONObject()): JSONObject {
         // 2026-12-29 實測：空 Filter {} 被伺服器拒（Result=-1「请使用鸿蒙客户端」），
         // Filter 非空先回全量目錄（82,209 首）；PageSize 上限 200，500/1000 回 HTTP 403。
