@@ -24,6 +24,7 @@ object SongOkDownloadManager {
     private const val STALL_TIMEOUT_MS = 25_000L
 
     interface DownloadCallback {
+        fun onDownloadQueued(song: Song)
         fun onDownloadStart(song: Song)
         fun onDownloadProgress(song: Song, progress: Int)
         fun onDownloadReadyToPlay(song: Song)
@@ -36,13 +37,20 @@ object SongOkDownloadManager {
     // Collections.newSetFromMap 自 API 9 起可用，且返回普通 Set，add/remove/contains 均成立于 API 1。
     private val pending: MutableSet<String> =
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    /** 真正下載中（佔並行名額）。之前 pending 喺下載開始就移除、tasks 從未填充，
+     *  isDownloading 下載中回 false，可重複點同一首寫同一 partial 檔互相整壞。 */
+    private val active: MutableSet<String> =
+        Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val callbacks = ConcurrentHashMap<String, DownloadCallback>()
     private val progress = ConcurrentHashMap<String, Int>()
     private val totalLengths = ConcurrentHashMap<String, Long>()
     private val forcedRetryReasons = ConcurrentHashMap<String, String>()
     private val manuallyCanceled: MutableSet<String> =
         Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
-    private val io = Executors.newFixedThreadPool(4)
+    private val io = Executors.newFixedThreadPool(2)
+    /** 同時下載兩首；第三首起喺呢個池排隊（pending 狀態，UI 顯示等待下載）。
+     *  限速約 440KB/s/連接，兩首並行各自有進度；再多會互相拖慢兼觸發服務器拒絕。 */
+    private val downloadIo = Executors.newFixedThreadPool(2)
     private val watchdog = Executors.newSingleThreadScheduledExecutor()
 
     @JvmStatic
@@ -87,7 +95,7 @@ object SongOkDownloadManager {
     @JvmStatic
     fun isDownloading(song: Song): Boolean {
         val key = songKey(song)
-        return tasks.containsKey(key) || pending.contains(key)
+        return tasks.containsKey(key) || pending.contains(key) || active.contains(key)
     }
 
     @JvmStatic
@@ -99,10 +107,15 @@ object SongOkDownloadManager {
             return
         }
         val key = songKey(song)
-        if (tasks.containsKey(key) || !pending.add(key)) {
+        if (tasks.containsKey(key) || active.contains(key) || !pending.add(key)) {
             callback?.onDownloadStart(song)
             return
         }
+        // 重新點歌清除舊取消標記，否則新下載一開始就俾舊標記殺死。
+        manuallyCanceled.remove(key)
+        callback?.let { callbacks[key] = it }
+        progress[key] = progress[key] ?: 0
+        callback?.onDownloadQueued(song)
         io.execute {
             try {
                 var url = buildDownloadUrl(song)
@@ -115,15 +128,17 @@ object SongOkDownloadManager {
                 }
                 if (url.isEmpty()) {
                     pending.remove(key)
+                    callbacks.remove(key)
                     // 取不到地址通常也是网络/源站不可达, 记下来供网络恢复后自动重试。
                     if (isNetworkFailure(null, 0)) networkFailed[key] = song
-                    callback?.onDownloadFailed(song, SongApiClient.lastError ?: "无法生成下载地址")
+                    callback?.onDownloadFailed(song, "取址失敗：" + (SongApiClient.lastError ?: "无法生成下载地址"))
                 } else {
                     startDownloadTask(song, url, callback, 0)
                 }
             } catch (error: Throwable) {
                 pending.remove(key)
-                callback?.onDownloadFailed(song, error.message ?: "下载初始化失败")
+                callbacks.remove(key)
+                callback?.onDownloadFailed(song, "取址失敗：" + (error.message ?: "下载初始化失败"))
             }
         }
     }
@@ -131,15 +146,17 @@ object SongOkDownloadManager {
     @JvmStatic
     fun cancelDownload(song: Song) {
         val key = songKey(song)
-        pending.remove(key)
         manuallyCanceled.add(key)
-        tasks.remove(key)?.let { task ->
-            networkFailed.remove(key)
-            task.cancel()
-            clearBrokenDownload(task, getLocalFile(song))
+        networkFailed.remove(key)
+        tasks.remove(key)?.cancel()
+        if (!active.contains(key)) {
+            // 未真正開始（排隊/取址中）：直接清狀態；partial 保留俾續傳。
+            pending.remove(key)
+            callbacks.remove(key)
+            progress.remove(key)
         }
-        callbacks.remove(key)
-        progress.remove(key)
+        // 下載中：只落取消標記，下載線程自己停低並清狀態，唔喺度刪 partial
+        // （線程仲寫緊，刪檔會整壞續傳進度）。partial 保留，重新點歌續傳。
         totalLengths.remove(key)
     }
 
@@ -224,18 +241,26 @@ object SongOkDownloadManager {
         val target = getLocalFile(song)
         val partial = File(target.parentFile, "${target.name}.download")
         target.parentFile?.mkdirs()
-        // 續傳：重試保留已下部分，唔刪檔重下
-        pending.remove(key)
         callback?.let { callbacks[key] = it }
-        progress[key] = 0
-        io.execute {
+        // 並行上限兩首：呢度排隊等 downloadIo 名額，期間 pending 保持，UI 顯示等待下載。
+        downloadIo.execute {
             val cb = callbacks[key]
+            if (manuallyCanceled.contains(key)) {
+                manuallyCanceled.remove(key)
+                pending.remove(key)
+                callbacks.remove(key)
+                progress.remove(key)
+                return@execute
+            }
+            pending.remove(key)
+            active.add(key)
             try {
                 cb?.onDownloadStart(song)
                 var currentUrl = url
                 var downloadedBytes = if (partial.exists()) partial.length() else 0L
                 var total = -1L
                 var exclusive = false
+                var totalChanged = false
                 var chunkFailures = 0
                 var expiredAttempts = 0
                 val chunk = 2L * 1024 * 1024
@@ -250,6 +275,8 @@ object SongOkDownloadManager {
                         connection.readTimeout = 60_000
                         connection.setRequestProperty("Range", "bytes=$start-$wireEnd")
                         connection.setRequestProperty("Accept-Encoding", "identity")
+                        // 同唱吧 space 成功流程一致：下載帶 Indy UA（唱吧實測 65MB 全程成功）。
+                        connection.setRequestProperty("User-Agent", IgebaApiClient.USER_AGENT)
                         val code = connection.responseCode
                         if (code != 206) {
                             val detail = runCatching {
@@ -321,14 +348,17 @@ object SongOkDownloadManager {
                 // 403 expired 恢復（hongxang IgebaDownloadRecovery）：最多 3 次，
                 // 第 1/3 次 NOTIFY_MYORDER，第 3 次重新登入，每次重新取址 + re-probe。
                 fun recoverExpired(error: ChunkHttpException): Boolean {
-                    if (error.code != 403 || !error.message.orEmpty().contains("expired", true) ||
-                        expiredAttempts >= 3
+                    // 403（expired 或並行/限速被拒）、429、503 都係可恢復：
+                    // 通知點歌 → 重新取址 → re-probe，退避重試，唔好幾次就終局失敗。
+                    if ((error.code != 403 && error.code != 429 && error.code != 503) ||
+                        expiredAttempts >= 12
                     ) return false
                     expiredAttempts++
-                    Log.w(TAG, "i歌霸地址過期 ${song.title}，恢復第 $expiredAttempts 次")
-                    if (expiredAttempts == 3) IgebaAccount.forceRelogin()
-                    if ((expiredAttempts == 1 || expiredAttempts == 3) && musicNo != null) {
-                        IgebaApiClient.notifyOrder(musicNo)
+                    Log.w(TAG, "i歌霸分段被拒 HTTP ${error.code} ${song.title}，恢復第 $expiredAttempts 次：${error.message}")
+                    Thread.sleep(minOf(30_000L, 2_000L * expiredAttempts))
+                    if (expiredAttempts == 3 || expiredAttempts == 8) IgebaAccount.forceRelogin()
+                    if (musicNo != null) {
+                        runCatching { IgebaApiClient.notifyOrder(musicNo) }
                     }
                     val fresh = buildDownloadUrl(song, forceRefresh = true)
                     if (fresh.isEmpty()) {
@@ -345,7 +375,6 @@ object SongOkDownloadManager {
                     while (probeBytes == null) {
                         if (manuallyCanceled.contains(key)) {
                             manuallyCanceled.remove(key)
-                            partial.delete()
                             progress.remove(key)
                             callbacks.remove(key)
                             return@execute
@@ -356,9 +385,10 @@ object SongOkDownloadManager {
                             if (!recoverExpired(error)) throw error
                         }
                     }
-                    if (downloadedBytes > total) {
+                    if (downloadedBytes > total || totalChanged) {
                         downloadedBytes = 0
                         out.setLength(0)
+                        totalChanged = false
                     }
                     if (downloadedBytes == 0L) {
                         out.seek(0)
@@ -368,7 +398,6 @@ object SongOkDownloadManager {
                     while (downloadedBytes < total) {
                         if (manuallyCanceled.contains(key)) {
                             manuallyCanceled.remove(key)
-                            partial.delete()
                             progress.remove(key)
                             callbacks.remove(key)
                             return@execute
@@ -393,10 +422,23 @@ object SongOkDownloadManager {
                             chunkFailures++
                             Log.w(
                                 TAG,
-                                "i歌霸分段失敗 ${song.title} at=$downloadedBytes " +
+                                "i歌霸分段失敗 ${song.title} at=$downloadedBytes/$total " +
                                     "try=$chunkFailures: ${error.message}",
                             )
-                            if (chunkFailures > MAX_RETRY_COUNT) throw error
+                            if (chunkFailures > 12) throw error
+                            if (chunkFailures % 3 == 0) {
+                                // 地址可能已過期：重新取址 + re-probe 再續傳。
+                                val fresh = buildDownloadUrl(song, forceRefresh = true)
+                                if (fresh.isNotEmpty()) {
+                                    currentUrl = fresh
+                                    probe()
+                                    if (totalChanged) {
+                                        downloadedBytes = 0
+                                        out.setLength(0)
+                                        totalChanged = false
+                                    }
+                                }
+                            }
                             if ((error as? ChunkHttpException)?.code == 416) {
                                 // 續傳位置失效：截斷重下，probe 字節重新寫入。
                                 downloadedBytes = 0
@@ -406,17 +448,15 @@ object SongOkDownloadManager {
                                 out.write(data)
                                 downloadedBytes = data.size.toLong()
                             }
-                            Thread.sleep(1_500L * chunkFailures)
+                            Thread.sleep(minOf(30_000L, 1_500L * chunkFailures))
                         }
                     }
                 }
-                pending.add(key)
                 progress[key] = 99
                 cb?.onDownloadProgress(song, 99)
                 finalizeDownload(song, null, target, partial, callbacks.remove(key), attempt)
             } catch (error: Throwable) {
                 if (manuallyCanceled.remove(key)) {
-                    partial.delete()
                     progress.remove(key)
                     callbacks.remove(key)
                     return@execute
@@ -428,8 +468,13 @@ object SongOkDownloadManager {
                     pending.remove(key)
                     progress.remove(key)
                     if (isNetworkFailure(error as? Exception, 0)) networkFailed[key] = song
-                    callbacks.remove(key)?.onDownloadFailed(song, "下載失敗（已下 ${partial.length()} 字節，進度保留可續傳）：${error.message}")
+                    callbacks.remove(key)?.onDownloadFailed(
+                        song,
+                        "分段下載失敗（已下 ${partial.length()} 字節，進度保留，重新點歌續傳）：${error.message}",
+                    )
                 }
+            } finally {
+                active.remove(key)
             }
         }
     }
@@ -554,8 +599,8 @@ object SongOkDownloadManager {
         Log.w(TAG, "Retrying ${song.title}, attempt=$attempt, reason=$reason")
         val key = songKey(song)
         pending.add(key)
-        progress[key] = 0
-        callback?.onDownloadProgress(song, 0)
+        callback?.let { callbacks[key] = it }
+        callback?.onDownloadQueued(song)
         song.downloadUrl = null
         SongApiClient.clearTokenCache()
         io.execute {

@@ -106,7 +106,7 @@ private class KtvSurfaceView(context: Context) : SurfaceView(context) {
     }
 }
 
-class KtvPlaybackEngine(context: Context) {
+class KtvPlaybackEngine(private val appContext: Context) {
     companion object {
         private const val TAG = "KtvPlaybackEngine"
         private const val FFP_PROP_FLOAT_PLAYBACK_PITCH = 10008
@@ -116,6 +116,14 @@ class KtvPlaybackEngine(context: Context) {
     }
 
     private var ijkPlayer: IjkMediaPlayer? = null
+    // i歌霸 MKV 雙軌 Vorbis：內置 ijkffmpeg 無 Vorbis 解碼器（只有 AAC/MP2/MP3/H.264），
+    // 用 IJK 播 MKV 有圖無聲。MKV 改走 Android 平台 MediaPlayer（Matroska+Vorbis），
+    // 雙音軌用 selectTrack 切原唱/伴唱；TS/MP4 照舊 IJK。
+    private var platformPlayer: MediaPlayer? = null
+    private var usePlatform = false
+    private var desiredVolumeLeft = 1f
+    private var desiredVolumeRight = 1f
+    private var desiredOriginal: Boolean? = null
     private var targetView: KtvVideoView? = null
     private var prepared = false
     private var startWhenPrepared = false
@@ -126,14 +134,16 @@ class KtvPlaybackEngine(context: Context) {
     private var videoHeight = 0
     private var toneStep = 0
 
-    val isPlaying: Boolean get() = runCatching { ijkPlayer?.isPlaying == true }.getOrDefault(false)
+    val isPlaying: Boolean get() = runCatching {
+        if (usePlatform) platformPlayer?.isPlaying == true else ijkPlayer?.isPlaying == true
+    }.getOrDefault(false)
     val currentPosition: Int get() = runCatching {
-        (ijkPlayer?.currentPosition ?: 0L)
-            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        if (usePlatform) platformPlayer?.currentPosition ?: 0
+        else (ijkPlayer?.currentPosition ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }.getOrDefault(0)
     val duration: Int get() = runCatching {
-        (ijkPlayer?.duration ?: 0L)
-            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        if (usePlatform) platformPlayer?.duration?.coerceAtLeast(0) ?: 0
+        else (ijkPlayer?.duration ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }.getOrDefault(0)
 
     fun setOnPreparedListener(listener: MediaPlayer.OnPreparedListener?) {
@@ -167,6 +177,7 @@ class KtvPlaybackEngine(context: Context) {
                 if (targetView === view) {
                     Log.i(TAG, "surfaceDestroyed")
                     runCatching { ijkPlayer?.setDisplay(null) }
+                    runCatching { platformPlayer?.setSurface(null) }
                 }
             }
         })
@@ -176,7 +187,20 @@ class KtvPlaybackEngine(context: Context) {
     fun setVideoUri(uri: Uri) {
         prepared = false
         startWhenPrepared = false
-        Log.i(TAG, "setVideoUri uri=$uri surface=${targetView?.currentHolder()?.surface?.isValid == true}")
+        val source = if (uri.scheme.equals("file", true)) uri.path.orEmpty() else uri.toString()
+        usePlatform = source.endsWith(".mkv", ignoreCase = true)
+        Log.i(TAG, "setVideoUri uri=$uri platform=$usePlatform surface=${targetView?.currentHolder()?.surface?.isValid == true}")
+        if (usePlatform) {
+            runCatching { ijkPlayer?.stop() }
+            val attempt = runCatching { preparePlatformPlayer(source) }
+            if (attempt.isFailure) {
+                Log.e(TAG, "Platform MKV prepare failed", attempt.exceptionOrNull())
+                prepared = false
+                errorListener?.onError(null, MediaPlayer.MEDIA_ERROR_UNKNOWN, 0)
+            }
+            return
+        }
+        runCatching { platformPlayer?.stop() }
         val ijk = ensureIjkPlayer()
         if (ijk != null) {
             val firstAttempt = runCatching { prepareIjkPlayer(ijk, uri) }
@@ -202,6 +226,60 @@ class KtvPlaybackEngine(context: Context) {
         }
     }
 
+    /** MKV（H.264 + 雙軌 Vorbis）平台播放：預設第一條音軌（原唱），切換 selectTrack。 */
+    private fun preparePlatformPlayer(source: String) {
+        val player = platformPlayer ?: MediaPlayer().also { platformPlayer = it }
+        player.reset()
+        player.setAudioStreamType(AudioManager.STREAM_MUSIC)
+        player.setScreenOnWhilePlaying(true)
+        targetView?.currentHolder()?.takeIf { it.surface?.isValid == true }?.let {
+            player.setSurface(it.surface)
+        }
+        player.setOnPreparedListener { mp ->
+            prepared = true
+            videoWidth = mp.videoWidth
+            videoHeight = mp.videoHeight
+            targetView?.updateVideoSize(videoWidth, videoHeight)
+            // 預設有聲：先選定原唱/伴唱音軌，再套音量，避免靜音軌/零音量。
+            desiredOriginal?.let { selectPlatformAudioTrack(it) }
+                ?: selectPlatformAudioTrack(true)
+            mp.setVolume(desiredVolumeLeft, desiredVolumeRight)
+            Log.i(TAG, "platform onPrepared size=${videoWidth}x$videoHeight tracks=${platformAudioTracks()} deferred=$startWhenPrepared")
+            preparedListener?.onPrepared(null)
+            if (startWhenPrepared && !mp.isPlaying) runCatching { mp.start() }
+        }
+        player.setOnVideoSizeChangedListener { _, width, height ->
+            videoWidth = width
+            videoHeight = height
+            targetView?.updateVideoSize(width, height)
+        }
+        player.setOnCompletionListener { completionListener?.onCompletion(null) }
+        player.setOnErrorListener { _, what, extra ->
+            prepared = false
+            Log.e(TAG, "platform onError what=$what extra=$extra")
+            errorListener?.onError(null, what, extra) ?: true
+        }
+        player.setDataSource(source)
+        player.prepareAsync()
+    }
+
+    private fun platformAudioTracks(): List<Int> = runCatching {
+        platformPlayer?.trackInfo?.indices?.filter {
+            platformPlayer!!.trackInfo[it].trackType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO
+        } ?: emptyList()
+    }.getOrDefault(emptyList())
+
+    private fun selectPlatformAudioTrack(original: Boolean): Boolean {
+        val tracks = platformAudioTracks()
+        if (tracks.isEmpty()) return false
+        val target = if (original) tracks[0] else tracks.getOrElse(1) { tracks[0] }
+        return runCatching {
+            platformPlayer?.selectTrack(target)
+            Log.i(TAG, "platform audio track tracks=$tracks target=$target original=$original")
+            true
+        }.getOrDefault(false)
+    }
+
     private fun prepareIjkPlayer(player: IjkMediaPlayer, uri: Uri) {
         player.reset()
         val source = if (uri.scheme.equals("file", true)) uri.path.orEmpty() else uri.toString()
@@ -222,33 +300,40 @@ class KtvPlaybackEngine(context: Context) {
             return
         }
         Log.i(TAG, "start prepared player")
-        runCatching { ijkPlayer?.start() }
+        runCatching { if (usePlatform) platformPlayer?.start() else ijkPlayer?.start() }
     }
 
     fun pause() {
         startWhenPrepared = false
         runCatching {
-            if (ijkPlayer?.isPlaying == true) ijkPlayer?.pause()
+            if (usePlatform) {
+                if (platformPlayer?.isPlaying == true) platformPlayer?.pause()
+            } else if (ijkPlayer?.isPlaying == true) ijkPlayer?.pause()
         }
     }
 
     fun seekTo(positionMs: Int) {
         val target = positionMs.coerceAtLeast(0)
         runCatching {
-            ijkPlayer?.seekTo(target.toLong())
+            if (usePlatform) platformPlayer?.seekTo(target) else ijkPlayer?.seekTo(target.toLong())
         }
     }
 
     fun stop() {
         startWhenPrepared = false
         prepared = false
-        runCatching { ijkPlayer?.stop() }
+        runCatching { if (usePlatform) platformPlayer?.stop() else ijkPlayer?.stop() }
     }
 
     fun setVolume(left: Float, right: Float) {
         val safeLeft = left.coerceIn(0f, 1f)
         val safeRight = right.coerceIn(0f, 1f)
-        runCatching { ijkPlayer?.setVolume(safeLeft, safeRight) }
+        desiredVolumeLeft = safeLeft
+        desiredVolumeRight = safeRight
+        runCatching {
+            if (usePlatform) platformPlayer?.setVolume(safeLeft, safeRight)
+            else ijkPlayer?.setVolume(safeLeft, safeRight)
+        }
     }
 
     /** Matches the original 32-bit backend: -5..5 steps, 8% per step. */
@@ -271,7 +356,16 @@ class KtvPlaybackEngine(context: Context) {
         }.onFailure { Log.e(TAG, "Cannot apply tone step=$toneStep", it) }
     }
 
-    fun selectAudioTrack(original: Boolean): Boolean = runCatching {
+    fun selectAudioTrack(original: Boolean): Boolean {
+        desiredOriginal = original
+        if (usePlatform) {
+            // 未 prepared 時音軌未出，先記低，onPrepared 會套用；回 true 避免上層誤判無雙軌。
+            return if (prepared) selectPlatformAudioTrack(original) else true
+        }
+        return selectIjkAudioTrack(original)
+    }
+
+    private fun selectIjkAudioTrack(original: Boolean): Boolean = runCatching {
         val ijk = ijkPlayer
         if (ijk != null) {
             val audioTracks = ijk.trackInfo.indices.filter {
@@ -297,7 +391,7 @@ class KtvPlaybackEngine(context: Context) {
         false
     }.getOrDefault(false)
 
-    fun audioTrackCount(): Int = runCatching {
+    fun audioTrackCount(): Int = if (usePlatform) platformAudioTracks().size else runCatching {
         ijkPlayer?.trackInfo?.count { it.trackType == ITrackInfo.MEDIA_TRACK_TYPE_AUDIO } ?: 0
     }.getOrDefault(0)
 
@@ -305,10 +399,20 @@ class KtvPlaybackEngine(context: Context) {
      * IJK 原生返回的真实 AudioTrack 会话 id（`IjkMediaPlayer_getAudioSessionId`）。
      * 音频均衡器需要它才能把音效挂到本播放器上；播放器尚未建立音轨时返回 0。
      */
-    fun audioSessionId(): Int = runCatching { ijkPlayer?.audioSessionId ?: 0 }.getOrDefault(0)
+    fun audioSessionId(): Int = runCatching {
+        if (usePlatform) platformPlayer?.audioSessionId ?: 0 else ijkPlayer?.audioSessionId ?: 0
+    }.getOrDefault(0)
 
     fun selectAudioChannel(channel: Int, volume: Float) {
         val safeVolume = volume.coerceIn(0f, 1f)
+        if (usePlatform) {
+            when (channel) {
+                IjkMediaPlayer.AUDIO_CHANNEL_LEFT -> setVolume(safeVolume, 0f)
+                IjkMediaPlayer.AUDIO_CHANNEL_RIGHT -> setVolume(0f, safeVolume)
+                else -> setVolume(safeVolume, safeVolume)
+            }
+            return
+        }
         val ijk = ijkPlayer
         if (ijk != null) {
             runCatching {
@@ -329,6 +433,8 @@ class KtvPlaybackEngine(context: Context) {
         startWhenPrepared = false
         prepared = false
         releaseIjk()
+        runCatching { platformPlayer?.release() }
+        platformPlayer = null
         targetView = null
     }
 
@@ -403,6 +509,7 @@ class KtvPlaybackEngine(context: Context) {
     private fun setOutputHolder(holder: SurfaceHolder) {
         Log.i(TAG, "setOutputHolder valid=${holder.surface?.isValid == true}")
         runCatching { ijkPlayer?.setDisplay(holder) }
+        if (usePlatform) runCatching { platformPlayer?.setSurface(holder.surface) }
     }
 
     private fun releaseIjk() {

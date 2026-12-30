@@ -5558,6 +5558,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun startDownloadAndPlay(song: Song) {
         downloadSong(song, object : DownloadCallback {
+            override fun onDownloadQueued(s: Song) {}
             override fun onDownloadStart(s: Song) {
                 main.post(Runnable {
                     updateDownloadProgress(s, 0)
@@ -5708,16 +5709,26 @@ class MainActivity : AppCompatActivity() {
             stateIo.execute { stateDatabase.updateDownload(song, "queued", 0) }
         }
         download(song, object : DownloadCallback {
+            override fun onDownloadQueued(song: Song) {
+                if (extraCallback != null) extraCallback.onDownloadQueued(song)
+                main.post(Runnable {
+                    val task = downloads.firstOrNull { stableId(it.song) == stableId(song) }
+                        ?: DownloadTask(song).also { downloads.add(it) }
+                    if (task.state != "下载中") task.state = "等待下载"
+                    refreshSongAdapter()
+                    if (currentTabIndex == 6) loadDownloadedList()
+                })
+            }
+
             override fun onDownloadStart(song: Song) {
                 if (extraCallback != null) extraCallback.onDownloadStart(song)
                 if (::stateDatabase.isInitialized) runCatching {
-                    stateDatabase.updateDownload(song, "downloading", 0)
+                    stateDatabase.updateDownload(song, "downloading", SongOkDownloadManager.getDownloadProgress(song))
                 }
                 main.post(Runnable {
                     val task = downloads.firstOrNull { stableId(it.song) == stableId(song) }
                         ?: DownloadTask(song).also { downloads.add(it) }
                     task.state = "下载中"
-                    task.progress = 0
                     refreshSongAdapter()
                     if (currentTabIndex == 6) loadDownloadedList()
                     if (currentSong?.equals(song) == true && playbackPreparing) updateDownloadProgress(song, 0)
@@ -10558,8 +10569,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         SongOkDownloadManager.cancelDownload(song)
-        val files = listOfNotNull(song.path?.let(::File), SongOkDownloadManager.getLocalFile(song))
-            .distinctBy { it.absolutePath }
+        val localFile = SongOkDownloadManager.getLocalFile(song)
+        val files = listOfNotNull(
+            song.path?.let(::File),
+            localFile,
+            File(localFile.parentFile, "${localFile.name}.download"),
+        ).distinctBy { it.absolutePath }
         io.execute {
             val failed = files.filter { file ->
                 if (!file.exists()) return@filter false
