@@ -1555,7 +1555,7 @@ class MainActivity : AppCompatActivity() {
         // 歌手分类:优先使用数据库区域
         if (library.muse.isAvailable()) {
             val groups =
-                arrayOf<String?>("全部歌手", "大陆", "港台", "外国", "中国", "男", "女", "组合")
+                arrayOf<String?>("全部歌手", "大陆男星", "大陆女星", "大陆组合", "港台男星", "港台女星", "港台组合", "欧美男星", "欧美女星", "欧美组合", "日韩男星", "日韩女星", "日韩组合", "神秘歌星")
             for (group in groups) {
                 groupPanel.addView(
                     button(
@@ -1609,13 +1609,17 @@ class MainActivity : AppCompatActivity() {
         io.execute(Runnable {
             var area: String? = null
             var type: String? = null
-            if ("大陆" == group) area = "大陆"
-            else if ("港台" == group) area = "港台"
-            else if ("外国" == group) area = "外国"
-            else if ("中国" == group) area = "中国"
-            else if ("男" == group) type = "男"
-            else if ("女" == group) type = "女"
-            else if ("组合" == group) type = "组合"
+            // i歌霸 Mark 实际分类：地区（大陆/港台/欧美/日韩）× 男星/女星/组合，另有神秘歌星
+            if ("神秘歌星" == group) area = "其他"
+            else if (group != null && group != "全部歌手") {
+                area = listOf("大陆", "港台", "欧美", "日韩").firstOrNull { group.startsWith(it) }
+                type = when {
+                    group.endsWith("男星") -> "男歌手"
+                    group.endsWith("女星") -> "女歌手"
+                    group.endsWith("组合") -> "组合"
+                    else -> null
+                }
+            }
             val result: MutableList<Array<String?>> = library.muse.singers(area, type, 0, 200)
             main.post(Runnable {
                 for (s in result) adapter.add(s[1]) // s[1] 是歌手名
