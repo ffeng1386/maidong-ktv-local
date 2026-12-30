@@ -91,6 +91,15 @@ object IgebaAccount {
         return login(account, password).userId
     }
 
+    /** session 可能已過期：清走舊 session，用已保存賬號重新登入。 */
+    fun forceRelogin(): Long {
+        synchronized(loginLock) {
+            session = null
+            cookies = null
+        }
+        return ensureLoggedIn()
+    }
+
     private fun authenticate(account: String, password: String, jar: CookieManager): Session {
         val params = JSONObject()
             .put("UserName", account)
@@ -117,10 +126,12 @@ object IgebaAccount {
             if (connection.responseCode !in 200..299) {
                 throw IOException("i歌霸登入 HTTP ${connection.responseCode}")
             }
-            jar.put(
-                URI(IgebaApiClient.ADDRESS_URL),
-                connection.headerFields.filterKeys { it != null },
-            )
+            runCatching {
+                jar.put(
+                    URI(IgebaApiClient.ADDRESS_URL),
+                    connection.headerFields.filterKeys { it != null },
+                )
+            }
             val result = JSONObject(
                 connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() },
             )

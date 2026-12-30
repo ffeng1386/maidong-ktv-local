@@ -83,25 +83,38 @@ object IgebaApiClient {
         val reason: String,
     )
 
-    /** 取下載地址；未登入時拋錯提示去設置登入。 */
+    /** 取下載地址；session 過期（未登录/空 FileUrl）自動重新登入再取一次。 */
     fun address(songNumber: String): MediaAddress {
         require(songNumber.matches(Regex("\\d{1,16}"))) { "缺少有效的 i歌霸歌曲編號" }
-        val userId = IgebaAccount.ensureLoggedIn()
-        val result = post(
-            "GET_SONGADDR",
-            JSONObject().put("UserId", userId).put("SongNumber", songNumber),
-            address = true,
-        )
-        val rights = result.optJSONObject("Rights") ?: throw IOException("i歌霸未返回權限狀態")
-        val code = rights.optInt("Code", Int.MIN_VALUE)
-        if (code != 0 && code != 1) {
-            throw IOException(rights.optString("Reason", "i歌霸未提供播放權限"))
+        var userId = IgebaAccount.ensureLoggedIn()
+        repeat(2) { attempt ->
+            val result = post(
+                "GET_SONGADDR",
+                JSONObject().put("UserId", userId).put("SongNumber", songNumber),
+                address = true,
+            )
+            val rights = result.optJSONObject("Rights")
+                ?: throw IOException("i歌霸取址未返回權限狀態：${result.toString().take(160)}")
+            val code = rights.optInt("Code", Int.MIN_VALUE)
+            val reason = rights.optString("Reason")
+            val url = result.optString("FileUrl")
+            if (url.startsWith("http://") || url.startsWith("https://")) {
+                if (code != 0 && code != 1) {
+                    throw IOException("i歌霸未提供播放權限（Code=$code）：$reason")
+                }
+                return MediaAddress(songNumber, url, result.optInt("VoiceChannel", 0), code, reason)
+            }
+            // 實測：未登入/過期回 Rights.Code=0、Reason=未登录、FileUrl 空。
+            if (attempt == 0 && (reason.contains("未登录") || reason.contains("未登入"))) {
+                userId = IgebaAccount.forceRelogin()
+            } else {
+                throw IOException(
+                    "i歌霸未返回下載地址（Code=$code" +
+                        (if (reason.isNotBlank()) "：$reason" else "，請先在設置登入 i歌霸賬號") + "）",
+                )
+            }
         }
-        val url = result.optString("FileUrl")
-        require(url.startsWith("http://") || url.startsWith("https://")) {
-            "i歌霸未返回下載地址（請先在設置登入 i歌霸賬號）"
-        }
-        return MediaAddress(songNumber, url, result.optInt("VoiceChannel", 0), code, rights.optString("Reason"))
+        throw IOException("i歌霸未返回下載地址（重新登入後仍失敗，請在設置重新登入）")
     }
 
     fun songs(page: Int, pageSize: Int, filter: JSONObject = JSONObject()): JSONObject {

@@ -75,7 +75,8 @@ class Song {
 
     fun getDownloadUrl(): String {
         downloadUrl?.takeIf(String::isNotEmpty)?.let { return it }
-        SongApiClient.getSongDownloadUrl(filename?.substringBeforeLast('.') ?: id)?.takeIf(String::isNotEmpty)?.let {
+        // i歌霸 SongNumber 喺 id；filename 帶前綴（如 201100115.mkv）唔係編號。
+        SongApiClient.getSongDownloadUrl(id?.takeIf { it.isNotBlank() } ?: filename?.substringBeforeLast('.'))?.takeIf(String::isNotEmpty)?.let {
             downloadUrl = it
             return it
         }

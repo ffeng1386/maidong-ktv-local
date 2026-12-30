@@ -5800,6 +5800,8 @@ class MainActivity : AppCompatActivity() {
      */
     /** 从 Song 中提取云端歌曲 TID (filename 格式: "7678785.ts" / "7586669.ls" → "7678785" / "7586669")  */
     private fun extractTid(song: Song): String? {
+        // i歌霸 SongNumber 喺 id；filename 帶前綴數字，唔可以直接取址。
+        song.id?.takeIf { it.isNotBlank() }?.let { return it }
         if (song.filename != null) {
             // 去掉 .ts 或 .ls 扩展名
             if (song.filename!!.endsWith(".ts")) return song.filename!!.substring(

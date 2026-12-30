@@ -11,6 +11,10 @@ import android.util.Log
 object SongApiClient {
     private const val TAG = "SongApiClient"
 
+    /** 最近一次取址失敗嘅真實原因（未登入/登入失敗/HTTP/服務器描述），俾 UI 顯示。 */
+    @Volatile var lastError: String? = null
+        private set
+
     @JvmStatic
     fun init(context: Context) {
         IgebaAccount.initialize(context)
@@ -33,7 +37,11 @@ object SongApiClient {
             return null
         }
         return runCatching { IgebaApiClient.address(musicno).url }
-            .onFailure { Log.w(TAG, "i歌霸取址失敗 編號=$musicno: ${it.message}") }
+            .onSuccess { lastError = null }
+            .onFailure {
+                lastError = it.message ?: "i歌霸取址失敗"
+                Log.w(TAG, "i歌霸取址失敗 編號=$musicno: ${it.message}")
+            }
             .getOrNull()
     }
 
