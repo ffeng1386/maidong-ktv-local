@@ -9311,12 +9311,26 @@ class MainActivity : AppCompatActivity() {
         val accountInput = EditText(this).apply {
             hint = "賬號（郵箱或手機號）"
             setSingleLine(true)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
             IgebaAccount.savedAccount()?.let { setText(it) }
         }
         val passwordInput = EditText(this).apply {
             hint = "密碼"
             setSingleLine(true)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        // 點欄位即彈軟鍵盤（手機觸摸同 TV 遙控確認都行）
+        listOf(accountInput, passwordInput).forEach { input ->
+            input.setOnClickListener {
+                input.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            }
         }
         layout.addView(accountInput)
         layout.addView(passwordInput)
@@ -9348,7 +9362,20 @@ class MainActivity : AppCompatActivity() {
                 showSettingsSection(1, false)
             }
         }
-        builder.create().showForTv()
+        val dialog = builder.create()
+        // 對話框窗口要容許軟鍵盤（主窗口 stateAlwaysHidden 唔影響呢度，但要顯式開）
+        dialog.window?.setSoftInputMode(
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
+        dialog.showForTv(afterShow = {
+            // 預設焦點落賬號欄並彈輸入法，蓋過 showForTv 俾按鈕嘅焦點
+            accountInput.requestFocus()
+            accountInput.post {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(accountInput, InputMethodManager.SHOW_IMPLICIT)
+            }
+        })
     }
 
     private fun forceDatabaseSync() {

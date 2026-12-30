@@ -7,6 +7,7 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -49,6 +50,13 @@ object TvFocusStyler {
 
     private fun install(view: View, force: Boolean) {
         disablePlatformHighlight(view)
+        // EditText 必須保留觸摸焦點（isFocusableInTouchMode=true）先彈到軟鍵盤；
+        // 下面嘅 isFocusableInTouchMode=false 會令點輸入欄冇反應、輸入法唔彈出。
+        if (view is EditText) {
+            view.isFocusable = true
+            view.isFocusableInTouchMode = true
+            return
+        }
         if (!view.isEnabled || view.visibility != View.VISIBLE || !view.isClickable) return
         // 显式标记为「表面型」的 View: 既不填充背景, 也不替调用方强制可聚焦
         // (例如 playerTouchOverlay 刻意要求 isFocusable=false, 否则会抢走遥控器焦点)。
