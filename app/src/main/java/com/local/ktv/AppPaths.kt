@@ -43,7 +43,8 @@ object AppPaths {
     val appsDir: File get() = File(root, "apps")
     val backupDir: File get() = File(root, "backup")
     val databaseDir: File get() = File(root, "database")
-    val databaseFile: File get() = File(databaseDir, "muse.db")
+    /** i歌霸目錄檔。舊版 muse.db 留喺磁盤唔讀唔刪唔覆蓋。 */
+    val databaseFile: File get() = File(databaseDir, "igeba.db")
     val videoDir: File get() = File(root, "video")
     val cloudSongsDir: File get() = File(videoDir, "cloud-song")
 

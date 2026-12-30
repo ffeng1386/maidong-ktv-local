@@ -689,10 +689,9 @@ class MainActivity : AppCompatActivity() {
             var bootstrapError: Throwable? = null
             var usedOldDatabase = false
 
-            // 先尝试打开本地曲库；仅当本地不可用或已过 30 天时效时才联网同步。
+            // 先尝试打开本地 i歌霸目錄（igeba.db）；無目錄（首次啟動）或已過
+            // 30 天时效時才联网同步。舊 muse.db 唔讀唔刪。
             var ok = library.muse.open()
-            // 舊 Muse 目錄強制換 i歌霸源（Muse 主機已回 poison 錯檔）
-            if (ok && !DatabaseBootstrapper.isIgebaCatalog()) ok = false
             val syncDue = DatabaseBootstrapper.isSyncDue()
             if (!ok || syncDue) {
                 val reason = if (!ok) "本地曲库不可用" else "已到 ${DatabaseBootstrapper.SYNC_TTL_DAYS} 天同步时效"
@@ -715,7 +714,7 @@ class MainActivity : AppCompatActivity() {
                         DatabaseBootstrapper.markSynced()
                     }
                 } else {
-                    // 取远端版本失败 = 登录/同步没成功（老设备常见于 TLS 根证书缺失）。
+                    // 取远端版本失败 = i歌霸目錄連唔上。
                     // 以前这里只写 logcat 且不设 bootstrapError，界面只会显示兜底的
                     // 「未找到可用曲库」，远程日志里也什么都看不到 —— 排查非常困难。
                     bootstrapError = IllegalStateException("无法连接曲库服务器（获取远端版本失败）")
@@ -2245,8 +2244,7 @@ class MainActivity : AppCompatActivity() {
                 // 网络设置
                 addSettingsTitle(content, "网络设置")
                 addSettingsItem(content, "当前网络", "WIFI 已连接", null)
-                addSettingsItem(content, "CDN 主地址", "pub.cdn.cherryonline.cn", null)
-                addSettingsItem(content, "CDN 备地址", "pub.mcdn.cherryonline.cn", null)
+                addSettingsItem(content, "曲库源", "i歌霸 (app.ige8.net)", null)
             }
 
             7 -> {
@@ -5694,48 +5692,6 @@ class MainActivity : AppCompatActivity() {
         playerController?.setVocalMode(originalVocal)
         syncPlayerInfo()
         updateOrderBadge()
-    }
-
-    /**
-     * 从 CDN 下载歌曲文件。
-     * 使用 global_confs 表中的 cdn_path 作为基础 URL。
-     * 
-     * @param song 要下载的歌曲
-     */
-    private fun downloadFromCdn(song: Song) {
-        if (song.filename == null || song.filename!!.isEmpty()) {
-            toast("无法下载:缺少文件名")
-            return
-        }
-        val cdnBase = "https://pub.mcdn.cherryonline.cn/"
-        val url = cdnBase + "cloud-song/" + song.filename
-        val task = DownloadTask(song)
-        downloads.add(task)
-        busy(true, "正在从云端下载:" + song.title)
-        io.execute(Runnable {
-            val target =
-                File(MuseDatabase.VIDEO_ROOT + "/" + MuseDatabase.CLOUD_SONG_DIR, song.filename)
-            try {
-                File(target.getParent()).mkdirs()
-                downloadToFile(url, target, task, 0, 100)
-                task.state = "完成"
-                task.progress = 100
-                song.path = target.getAbsolutePath()
-                main.post(Runnable {
-                    busy(false, "下载完成")
-                    if (currentTabIndex == 6) loadDownloadedList()
-                    if (currentSong?.equals(song) == true && playbackPreparing) {
-                        switchToLocalPlayback(song)
-                    }
-                })
-            } catch (e: Exception) {
-                task.state = "失败:" + e.message
-                main.post(Runnable {
-                    busy(false, "下载失败:" + e.message)
-                    if (currentTabIndex == 6) loadDownloadedList()
-                })
-            }
-        })
     }
 
     /**
@@ -9625,16 +9581,17 @@ class MainActivity : AppCompatActivity() {
     private fun confirmResetDatabase() {
         AlertDialog.Builder(this)
             .setTitle("重置数据库")
-            .setMessage("将删除本地曲库数据库，然后重新从官方曲库同步下载。不会保留备份，是否继续？")
+            .setMessage("将删除本地 i歌霸曲库，然后重新同步。本地已下载歌曲不受影响，是否继续？")
             .setNegativeButton("取消", null)
-            .setPositiveButton("确认") { _, _ -> resetDatabaseFromMuse() }
+            .setPositiveButton("确认") { _, _ -> resetDatabaseFromIgeba() }
             .create().showForTv()
     }
 
-    private fun resetDatabaseFromMuse() {
+    private fun resetDatabaseFromIgeba() {
         showDatabaseLoading(true, "正在重置数据库...", null)
         io.execute {
             library.muse.close()
+            // 只刪 i歌霸目錄檔；舊 muse.db 同已下載歌曲檔案唔郁。
             MuseDatabase.defaultDbFile().delete()
             val result = DatabaseBootstrapper.download(::showDatabaseDownloadProgress)
             val opened = result.isSuccess && library.muse.open()

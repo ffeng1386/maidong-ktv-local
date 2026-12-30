@@ -81,7 +81,7 @@ class MuseDatabase @JvmOverloads constructor(initialSourceFile: File? = null) {
                     }
                 }
             }
-        }, "muse-count-warmup").apply {
+        }, "catalog-count-warmup").apply {
             priority = Thread.MIN_PRIORITY
             isDaemon = true
         }.start()
@@ -141,7 +141,7 @@ class MuseDatabase @JvmOverloads constructor(initialSourceFile: File? = null) {
     }
 
     fun getCloudUrl(musicno: String): String? {
-        // 官方曲库无 cloud_url 冗余列；歌曲下载地址由 JS 桥(w.w345.my)实时解析。
+        // i歌霸目錄無 cloud_url 冗余列；下載地址由 SongApiClient 即時取址。
         return null
     }
 
@@ -799,17 +799,18 @@ class MuseDatabase @JvmOverloads constructor(initialSourceFile: File? = null) {
     private fun resolveSingerImageUrl(image: String?): String? {
         val value = image?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (value.startsWith("/")) return value
-        val url = if (value.startsWith("http://") || value.startsWith("https://")) {
-            value
-        } else {
-            cdnPath + Uri.encode(value, "/")
+        val url = when {
+            value.startsWith("http://") || value.startsWith("https://") -> value
+            cdnPath.isBlank() || cdnPath == "/" -> return value
+            else -> cdnPath + Uri.encode(value, "/")
         }
         return if ('?' in url) url else "$url?imageView2/1/w/100/h/100/q/95!/format/webp"
     }
 
     companion object {
         private const val TAG = "MuseDatabase"
-        private const val DEFAULT_CDN_PATH = "https://pub.mcdn.cherryonline.cn/"
+        // i歌霸歌手圖為完整 URL；無 Muse CDN 兜底，相對路徑原樣回傳由上層處理。
+        private const val DEFAULT_CDN_PATH = ""
         const val PAGE_SIZE = 10
         /** 搜索结果条数统计上限:达到该值即视为“足够多”,终止 COUNT 扫描以加速检索。 */
         const val SEARCH_COUNT_CAP = 2000

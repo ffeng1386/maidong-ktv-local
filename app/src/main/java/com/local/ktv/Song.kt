@@ -79,9 +79,8 @@ class Song {
             downloadUrl = it
             return it
         }
-        return filename?.takeIf(String::isNotEmpty)
-            ?.let { "https://pub.cdn.cherryonline.cn/video/cloud-song/$it" }
-            .orEmpty()
+        // 無 Muse CDN 兜底：取址失敗就回空，上層報錯。
+        return ""
     }
 
     override fun equals(other: Any?): Boolean {
