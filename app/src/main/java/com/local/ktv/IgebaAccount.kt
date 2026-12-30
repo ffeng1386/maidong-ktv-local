@@ -82,13 +82,15 @@ object IgebaAccount {
     }
 
     /** 取址前確保已登入：有 session 直接用，否則用已保存賬號自動登入。 */
-    fun ensureLoggedIn(): Long {
-        session?.let { return it.userId }
+    fun ensureLoggedIn(): Long = synchronized(loginLock) {
+        // 成段同步：唔同步嘅話兩個線程同時見 session 空、同時登入，
+        // 後登入覆蓋 session/cookie，先取址嘅地址即失效中途 403。
+        session?.let { return@synchronized it.userId }
         val account = savedAccount()
             ?: throw IOException("請先在設置登入 i歌霸賬號")
         val password = savedPassword()
             ?: throw IOException("請先在設置登入 i歌霸賬號")
-        return login(account, password).userId
+        login(account, password).userId
     }
 
     /** session 可能已過期：清走舊 session，用已保存賬號重新登入。 */
