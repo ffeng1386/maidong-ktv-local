@@ -6557,11 +6557,18 @@ class MainActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(-1, -2))
             setOnClickListener { dialog.dismiss(); block() }
         }
-        actions.addView(action(R.drawable.ott_ic_top, "置顶") {
-            if (!orderQueue!!.contains(song)) addToQueue(song)
-            moveQueuedSongToNext(song)
-            toast("已置顶：${song.title}")
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+        // 下載頁唔要置頂：刪除取代置頂位置（第一格），收藏保留第二格。
+        if (inDownloads) {
+            actions.addView(action(R.drawable.ott_ic_delete, "删除下载") {
+                confirmDeleteLocalFile(song, true)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        } else {
+            actions.addView(action(R.drawable.ott_ic_top, "置顶") {
+                if (!orderQueue!!.contains(song)) addToQueue(song)
+                moveQueuedSongToNext(song)
+                toast("已置顶：${song.title}")
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
         actions.addView(action(
             if (isFavorite) R.drawable.ott_ic_favorite_cancel else R.drawable.ott_ic_favorite,
             if (isFavorite) "取消收藏" else "收藏",
@@ -6575,12 +6582,9 @@ class MainActivity : AppCompatActivity() {
                 renderSongList()
             }
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        if (hasLocalFile || inDownloads) {
-            actions.addView(action(
-                R.drawable.ott_ic_delete,
-                if (inDownloads) "删除下载" else "删除文件",
-            ) {
-                confirmDeleteLocalFile(song, inDownloads)
+        if (!inDownloads && hasLocalFile) {
+            actions.addView(action(R.drawable.ott_ic_delete, "删除文件") {
+                confirmDeleteLocalFile(song, false)
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         panel.addView(actions, LinearLayout.LayoutParams(-1, -2))
