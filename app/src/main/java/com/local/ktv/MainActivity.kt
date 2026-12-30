@@ -6517,6 +6517,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSongActions(song: Song) {
         val hasLocalFile = hasValidLocalSongFile(song)
+        // 下載頁列的是未完成/失敗/暫停任務（完成即移出列表），本地文件校驗多數
+        // 唔通過；刪除選項要喺下載頁一律顯示，否則彈窗永遠只有置頂/收藏。
+        val inDownloads = browseMode == "downloads"
         val isFavorite = store.isFavorite(song)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -6572,9 +6575,12 @@ class MainActivity : AppCompatActivity() {
                 renderSongList()
             }
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        if (hasLocalFile) {
-            actions.addView(action(R.drawable.ott_ic_delete, "删除文件") {
-                confirmDeleteLocalFile(song)
+        if (hasLocalFile || inDownloads) {
+            actions.addView(action(
+                R.drawable.ott_ic_delete,
+                if (inDownloads) "删除下载" else "删除文件",
+            ) {
+                confirmDeleteLocalFile(song, inDownloads)
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         panel.addView(actions, LinearLayout.LayoutParams(-1, -2))
@@ -6602,10 +6608,19 @@ class MainActivity : AppCompatActivity() {
         return isDownloaded(song)
     }
 
-    private fun confirmDeleteLocalFile(song: Song) {
+    private fun confirmDeleteLocalFile(song: Song, fromDownloads: Boolean = false) {
+        // 兩步確認防誤刪：彈窗按刪除後再確認一次，showForTv 預設 focus
+        // 落「取消」（BUTTON_NEGATIVE），遙控要主動移去「确定」先會刪。
         AlertDialog.Builder(this)
-            .setTitle("删除本地文件")
-            .setMessage("确定删除 ${song.title} 的本地文件吗？歌曲仍保留在曲库中。")
+            .setTitle(if (fromDownloads) "删除下载" else "删除本地文件")
+            .setMessage(
+                if (fromDownloads)
+                    "确定删除《${song.title}》的下载吗？将取消下载，删除本地文件与未完成文件，" +
+                        "并从已点和自动播放中移除。歌曲仍保留在曲库中，可重新下载。"
+                else
+                    "确定删除 ${song.title} 的本地文件吗？" +
+                        "将同时从已点和自动播放中移除，歌曲仍保留在曲库中。"
+            )
             .setNegativeButton("取消", null)
             .setPositiveButton("确定") { _, _ -> deleteDownloadedSong(song) }
             .create().showForTv()
@@ -10623,7 +10638,7 @@ class MainActivity : AppCompatActivity() {
                     downloads.removeAll { stableId(it.song) == stableId(song) }
                     purgeSongFromLoopAndQueue(song)
                     if (browseMode == "downloads") loadDownloadedList() else reloadCurrentBrowsePage()
-                    toast("已删除本地文件")
+                    toast("已删除：${song.title}")
                 }
             } else {
                 main.post { toast("文件删除失败，请检查存储权限") }
