@@ -691,6 +691,8 @@ class MainActivity : AppCompatActivity() {
 
             // 先尝试打开本地曲库；仅当本地不可用或已过 30 天时效时才联网同步。
             var ok = library.muse.open()
+            // 舊 Muse 目錄強制換 i歌霸源（Muse 主機已回 poison 錯檔）
+            if (ok && !DatabaseBootstrapper.isIgebaCatalog()) ok = false
             val syncDue = DatabaseBootstrapper.isSyncDue()
             if (!ok || syncDue) {
                 val reason = if (!ok) "本地曲库不可用" else "已到 ${DatabaseBootstrapper.SYNC_TTL_DAYS} 天同步时效"
@@ -9265,6 +9267,12 @@ class MainActivity : AppCompatActivity() {
             )
             1 -> listOf(
                 SettingsEntry(
+                    R.drawable.ott_ic_data_setting,
+                    "i歌霸賬號",
+                    IgebaAccount.statusText(),
+                    if (IgebaAccount.isConfigured()) "管理" else "登入",
+                ) { showIgebaAccountDialog() },
+                SettingsEntry(
                     R.drawable.ott_ic_data_upgrade,
                     "曲库",
                     "统计中…",
@@ -9340,6 +9348,65 @@ class MainActivity : AppCompatActivity() {
      * 手动强制检查曲库更新(绕过 30 天时效)。
      * 仅在服务器版本更新(或本地库不可用)时才下载, 避免无谓的大文件传输。
      */
+    /** i歌霸賬號設置：登入/登出/狀態。賬號郵箱或手機號均可，ige8.net 郵箱可註冊。 */
+    private fun showIgebaAccountDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        val status = TextView(this).apply {
+            text = IgebaAccount.statusText() +
+                "\n未有賬號可到 ige8.net 用郵箱註冊，註冊後在此登入。" +
+                if (android.os.Build.VERSION.SDK_INT < 23) {
+                    "\n注意：此設備系統較舊，密碼僅混淆保存，建議使用專用密碼。"
+                } else {
+                    "\n密碼加密保存在本機，不會上傳到其他地方。"
+                }
+        }
+        layout.addView(status)
+        val accountInput = EditText(this).apply {
+            hint = "賬號（郵箱或手機號）"
+            setSingleLine(true)
+            IgebaAccount.savedAccount()?.let { setText(it) }
+        }
+        val passwordInput = EditText(this).apply {
+            hint = "密碼"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        layout.addView(accountInput)
+        layout.addView(passwordInput)
+        val builder = AlertDialog.Builder(this)
+            .setTitle("i歌霸賬號")
+            .setView(layout)
+            .setPositiveButton("登入") { _, _ ->
+                val account = accountInput.text.toString().trim()
+                val password = passwordInput.text.toString()
+                if (account.isEmpty() || password.isEmpty()) {
+                    toast("請輸入賬號和密碼")
+                    return@setPositiveButton
+                }
+                toast("正在登入 i歌霸…")
+                io.execute {
+                    val result = runCatching { IgebaAccount.login(account, password) }
+                    main.post {
+                        result.onSuccess { toast("i歌霸登入成功：${it.nickname}") }
+                            .onFailure { toast("i歌霸登入失敗：${it.message}") }
+                        showSettingsSection(1, false)
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+        if (IgebaAccount.isConfigured()) {
+            builder.setNeutralButton("登出") { _, _ ->
+                IgebaAccount.logout()
+                toast("已登出 i歌霸")
+                showSettingsSection(1, false)
+            }
+        }
+        builder.create().showForTv()
+    }
+
     private fun forceDatabaseSync() {
         showDatabaseLoading(true, "正在检查曲库更新...", null)
         io.execute {

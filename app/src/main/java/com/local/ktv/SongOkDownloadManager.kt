@@ -132,8 +132,8 @@ object SongOkDownloadManager {
     fun cancelDownload(song: Song) {
         val key = songKey(song)
         pending.remove(key)
+        manuallyCanceled.add(key)
         tasks.remove(key)?.let { task ->
-            manuallyCanceled.add(key)
             networkFailed.remove(key)
             task.cancel()
             clearBrokenDownload(task, getLocalFile(song))
@@ -185,11 +185,12 @@ object SongOkDownloadManager {
 
     private fun buildDownloadUrl(song: Song, forceRefresh: Boolean = false): String {
         // poison 错档检查: 缓存地址若系 poison/档名对唔上，清走重新取址，唔播错档。
+        // i歌霸：SongNumber 喺 song.id；FileName 帶前綴唔可以直接用。
         val musicNoFromFile = song.filename?.removeSuffix(".ts")?.removeSuffix(".ls")?.takeIf { it.isNotBlank() }
-        val musicNo = musicNoFromFile ?: song.id
+        val musicNo = song.id?.takeIf { it.isNotBlank() } ?: musicNoFromFile
         if (!forceRefresh) {
             song.downloadUrl?.takeIf(String::isNotBlank)?.let { cached ->
-                if (!SongUrlResolver.isPoisonOrMismatch(cached, musicNoFromFile)) return cached
+                if (!cached.contains("/poison/")) return cached
                 song.downloadUrl = null
             }
         }
@@ -212,95 +213,100 @@ object SongOkDownloadManager {
         }
     }
 
+    /**
+     * i歌霸下載：FileUrl 整檔 GET 會 403，必須 2MiB Range 分段（2026-12-29 實測）。
+     * 限速約 440KB/s，一首約 10 分鐘；進度按已下字節回報，取消經 manuallyCanceled 標記。
+     */
     private fun startDownloadTask(song: Song, url: String, callback: DownloadCallback?, attempt: Int) {
         val key = songKey(song)
         val target = getLocalFile(song)
         val partial = File(target.parentFile, "${target.name}.download")
         target.parentFile?.mkdirs()
         if (attempt > 0) partial.delete()
-        val task = OkDownloadTask.Builder(url, partial.parentFile!!)
-            .setFilename(partial.name)
-            .setPassIfAlreadyCompleted(false)
-            .setMinIntervalMillisCallbackProcess(250)
-            .build()
-        tasks[key] = task
         pending.remove(key)
         callback?.let { callbacks[key] = it }
         progress[key] = 0
-        totalLengths[key] = 0
-        val downloaded = AtomicLong(0)
-        val lastActivityAt = AtomicLong(System.currentTimeMillis())
-        var httpResponseCode = 0
-
-        scheduleStallCheck(song, task, lastActivityAt, attempt)
-        task.enqueue(object : DownloadListener2() {
-            override fun taskStart(task: OkDownloadTask) {
-                lastActivityAt.set(System.currentTimeMillis())
-                callbacks[key]?.onDownloadStart(song)
-            }
-
-            override fun connectEnd(
-                task: OkDownloadTask,
-                blockCount: Int,
-                responseCode: Int,
-                responseHeaderFields: MutableMap<String, MutableList<String>>,
-            ) {
-                httpResponseCode = responseCode
-                lastActivityAt.set(System.currentTimeMillis())
-            }
-
-            override fun downloadFromBeginning(task: OkDownloadTask, info: BreakpointInfo, cause: ResumeFailedCause) {
-                totalLengths[key] = info.totalLength
-            }
-
-            override fun downloadFromBreakpoint(task: OkDownloadTask, info: BreakpointInfo) {
-                totalLengths[key] = info.totalLength
-                downloaded.set(info.totalOffset)
-            }
-
-            override fun fetchProgress(task: OkDownloadTask, blockIndex: Int, increaseBytes: Long) {
-                if (increaseBytes > 0) lastActivityAt.set(System.currentTimeMillis())
-                val total = totalLengths[key] ?: return
-                if (total <= 0) return
-                val value = (downloaded.addAndGet(increaseBytes) * 100 / total).toInt().coerceIn(0, 98)
-                progress[key] = value
-                callbacks[key]?.onDownloadProgress(song, value)
-            }
-
-            override fun taskEnd(task: OkDownloadTask, cause: EndCause, realCause: Exception?) {
-                tasks.remove(key, task)
-                totalLengths.remove(key)
-                val cb = callbacks.remove(key)
-                val forcedReason = forcedRetryReasons.remove(key)
-                if (manuallyCanceled.remove(key)) return
-                if (cause != EndCause.COMPLETED) {
-                    val retryable = forcedReason != null || cause != EndCause.CANCELED
-                    if (retryable && attempt < MAX_RETRY_COUNT) {
-                        clearBrokenDownload(task, target)
-                        val response = if (httpResponseCode > 0) " HTTP $httpResponseCode" else ""
-                        retry(song, cb, attempt + 1, forcedReason ?: "${cause.name}$response")
-                    } else {
-                        pending.remove(key)
-                        progress.remove(key)
-                        if (isNetworkFailure(realCause, httpResponseCode)) {
-                            networkFailed[key] = song
-                            Log.w(TAG, "download failed by network: ${song.title} (${cause.name})")
+        io.execute {
+            val cb = callbacks[key]
+            try {
+                cb?.onDownloadStart(song)
+                var downloadedBytes = if (partial.exists()) partial.length() else 0L
+                var total = -1L
+                val chunk = 2L * 1024 * 1024
+                java.io.FileOutputStream(partial, downloadedBytes > 0).use { out ->
+                    while (true) {
+                        if (manuallyCanceled.contains(key)) {
+                            manuallyCanceled.remove(key)
+                            partial.delete()
+                            progress.remove(key)
+                            callbacks.remove(key)
+                            return@execute
                         }
-                        cb?.onDownloadFailed(song, cause.name + (realCause?.message?.let { ": $it" } ?: ""))
+                        val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                        try {
+                            connection.connectTimeout = 15_000
+                            connection.readTimeout = 60_000
+                            connection.setRequestProperty("User-Agent", IgebaApiClient.USER_AGENT)
+                            connection.setRequestProperty(
+                                "Range",
+                                "bytes=$downloadedBytes-${downloadedBytes + chunk - 1}",
+                            )
+                            IgebaAccount.attach(connection)
+                            val code = connection.responseCode
+                            if (code != 206 && code != 200) {
+                                throw java.io.IOException("i歌霸下載 HTTP $code")
+                            }
+                            connection.getHeaderField("Content-Range")?.let { range ->
+                                range.substringAfter('/').toLongOrNull()?.let { total = it }
+                            }
+                            var read = 0L
+                            connection.inputStream.use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    out.write(buffer, 0, n)
+                                    read += n
+                                    downloadedBytes += n
+                                    if (total > 0) {
+                                        val value = (downloadedBytes * 100 / total).toInt().coerceIn(0, 98)
+                                        if (progress[key] != value) {
+                                            progress[key] = value
+                                            cb?.onDownloadProgress(song, value)
+                                        }
+                                    }
+                                }
+                            }
+                            out.flush()
+                            if (read == 0L) break
+                            if (total > 0 && downloadedBytes >= total) break
+                            if (code == 200) break
+                        } finally {
+                            connection.disconnect()
+                        }
                     }
-                    return
                 }
                 pending.add(key)
                 progress[key] = 99
                 cb?.onDownloadProgress(song, 99)
-                io.execute { finalizeDownload(song, task, target, partial, cb, attempt) }
+                finalizeDownload(song, null, target, partial, callbacks.remove(key), attempt)
+            } catch (error: Throwable) {
+                Log.w(TAG, "i歌霸下載失敗 ${song.title}: ${error.message}")
+                if (attempt < MAX_RETRY_COUNT) {
+                    retry(song, callbacks[key], attempt + 1, error.message ?: "download failed")
+                } else {
+                    pending.remove(key)
+                    progress.remove(key)
+                    if (isNetworkFailure(error as? Exception, 0)) networkFailed[key] = song
+                    callbacks.remove(key)?.onDownloadFailed(song, error.message ?: "下載失敗")
+                }
             }
-        })
+        }
     }
 
     private fun finalizeDownload(
         song: Song,
-        task: OkDownloadTask,
+        task: OkDownloadTask?,
         target: File,
         partial: File,
         callback: DownloadCallback?,
@@ -308,7 +314,7 @@ object SongOkDownloadManager {
     ) {
         val key = songKey(song)
         try {
-            var downloadedFile = task.file ?: partial
+            var downloadedFile = task?.file ?: partial
             if (!downloadedFile.exists() || downloadedFile.length() < MIN_VALID_FILE_SIZE) {
                 val size = downloadedFile.takeIf(File::exists)?.length() ?: 0L
                 clearBrokenDownload(task, target)
@@ -325,7 +331,7 @@ object SongOkDownloadManager {
                     retryOrFail(song, callback, attempt, "decrypt failed", "歌曲解密失败，异常文件已删除")
                     return
                 }
-                downloadedFile = task.file ?: partial
+                downloadedFile = task?.file ?: partial
             }
             val inspection = SongFileValidator.inspect(
                 downloadedFile,
@@ -404,9 +410,9 @@ object SongOkDownloadManager {
         }, STALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     }
 
-    private fun clearBrokenDownload(task: OkDownloadTask, target: File) {
-        runCatching { OkDownload.with().breakpointStore().remove(task.id) }
-        val partial = task.file ?: File(target.parentFile, "${target.name}.download")
+    private fun clearBrokenDownload(task: OkDownloadTask?, target: File) {
+        if (task != null) runCatching { OkDownload.with().breakpointStore().remove(task.id) }
+        val partial = task?.file ?: File(target.parentFile, "${target.name}.download")
         if (partial.absolutePath != target.absolutePath) partial.delete()
         File(partial.parentFile, "${partial.name}.decrypted").delete()
     }

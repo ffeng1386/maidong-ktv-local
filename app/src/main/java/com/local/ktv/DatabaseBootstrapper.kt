@@ -5,7 +5,7 @@ import java.io.File
 import java.util.Locale
 
 /**
- * 曲库下载引导（仅官方 Muse 同步源）。
+ * 曲库下载引导（i歌霸同步源）。
  *
  * 说明：已移除分片/镜像数据库下载路径（database_publish 不再发布到代码仓库，
  * 代码仓库此后只存代码）。曲库统一从官方 Muse 服务（mconn.cherryonline.cn mls-api）
@@ -59,8 +59,22 @@ object DatabaseBootstrapper {
         return "$days 天后同步"
     }
 
-    /** 远端曲库版本（官方 Muse）；失败返回 null。 */
-    fun fetchRemoteVersion(): String? = MuseDbSync.fetchVersion()
+    /** 远端曲库版本（i歌霸）；失败返回 null。 */
+    fun fetchRemoteVersion(): String? = IgebaCatalogSync.fetchRemoteVersion()
+
+    /** 本地曲库是否已是 i歌霸目錄（舊 Muse 目錄要強制換源）。 */
+    fun isIgebaCatalog(): Boolean = runCatching {
+        val file = MuseDatabase.defaultDbFile()
+        if (!file.isFile) return@runCatching false
+        val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+            file.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+        )
+        try {
+            db.rawQuery("SELECT value FROM meta WHERE key='provider'", null).use {
+                it.moveToFirst() && it.getString(0) == "igeba"
+            }
+        } finally { db.close() }
+    }.getOrDefault(false)
 
     fun getLocalDbVersion(): String? = runCatching {
         versionFile.takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
@@ -69,8 +83,8 @@ object DatabaseBootstrapper {
     /** 下载曲库：仅官方 Muse 同步源；成功后记录同步时间(重置 30 天时效)。 */
     fun download(onProgress: (Int, String?) -> Unit): Result<File> {
         return runCatching {
-            val file = MuseDbSync.download(onProgress)
-            // MuseDbSync 内部已保存版本文件；这里记录同步时间作为时效起点。
+            val file = IgebaCatalogSync.download(KtvApplication.instanceRef, onProgress).getOrThrow()
+            // 同步成功后记录同步时间作为时效起点。
             markSynced()
             MiliLog.info("DB-SYNC download OK: ${file.absolutePath} size=${formatSize(file.length())}")
             file
