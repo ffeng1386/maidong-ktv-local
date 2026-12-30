@@ -2,7 +2,10 @@ package com.local.ktv
 
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.view.View
@@ -91,12 +94,27 @@ object TvFocusStyler {
                 setStroke((view.resources.displayMetrics.density + 0.5f).toInt(), Color.argb(150, 255, 255, 255))
             }
 
+        // 圖片背景（首頁排行榜/歌名/歌星/本地四卡 webp）focus 時保留原圖，
+        // 只疊半透明高亮 + 邊框；不透明漸變會把圖像整張吃掉，只剩紅色。
+        fun focusDrawable(): Drawable {
+            if (normal !is BitmapDrawable) return focusFill()
+            val image = normal.constantState?.newDrawable()?.mutate() ?: normal
+            val density = view.resources.displayMetrics.density
+            val highlight = GradientDrawable().apply {
+                setColor(Color.argb(70, 232, 49, 111))
+                cornerRadius = density * 7f
+                setStroke((density * 3f + 0.5f).toInt(), Color.rgb(255, 154, 48))
+            }
+            return LayerDrawable(arrayOf(image, highlight))
+        }
+
         view.background = StateListDrawable().apply {
             // Focus must never retain the normal drawable. Platform Buttons and a
             // few legacy OTT assets use rectangular grey insets which remain visible
             // around a rounded overlay and make the focus target look oversized.
-            addState(intArrayOf(android.R.attr.state_focused), focusFill())
-            addState(intArrayOf(android.R.attr.state_pressed), focusFill())
+            // Exception: bitmap backgrounds keep the image under a highlight border.
+            addState(intArrayOf(android.R.attr.state_focused), focusDrawable())
+            addState(intArrayOf(android.R.attr.state_pressed), focusDrawable())
             addState(intArrayOf(), normal)
         }
     }
