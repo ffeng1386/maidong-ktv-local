@@ -5812,7 +5812,7 @@ class MainActivity : AppCompatActivity() {
                     if (currentSong?.equals(song) == true) hideDownloadProgress()
                     // 錯誤代碼要 show 出來：dialog 顯示階段+HTTP+理由+已下載字節，
                     // 唔好只 toast「下載失敗」（toast 短、仲會截斷）。
-                    AlertDialog.Builder(this)
+                    AlertDialog.Builder(this@MainActivity)
                         .setTitle("下载失败：${song.title}")
                         .setMessage(error + if (wasPendingQueue) "\n（未加入已点）" else "")
                         .setPositiveButton("知道了", null)
