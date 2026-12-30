@@ -1495,7 +1495,10 @@ class MainActivity : AppCompatActivity() {
         setPage("歌星")
         content!!.removeAllViews()
         val groupPanel = panel()
-        content!!.addView(groupPanel, LinearLayout.LayoutParams(dp(190), -1))
+        // 14 個分類按鈕高過一屏，包 ScrollView 先睇得晒、撳得到下面嗰啲
+        val groupScroll = ScrollView(this)
+        groupScroll.addView(groupPanel)
+        content!!.addView(groupScroll, LinearLayout.LayoutParams(dp(190), -1))
         groupPanel.addView(sectionTitle("歌手分类"))
 
         val singerPanel = panel()
@@ -8903,17 +8906,19 @@ class MainActivity : AppCompatActivity() {
         setupTabs()
         listTitle!!.setText("歌星点歌")
         currentCategories.clear()
-        currentCategories.add("全部")
-        currentCategories.add("大陆男")
-        currentCategories.add("大陆女")
-        currentCategories.add("港台男")
-        currentCategories.add("港台女")
-        currentCategories.add("中国组合")
-        currentCategories.add("外国组合")
+        // i歌霸 Mark 实际分类：地区（大陆/港台/欧美/日韩）× 男星/女星/组合，另有神秘歌星
+        currentCategories.addAll(
+            listOf(
+                "全部歌手", "大陆男星", "大陆女星", "大陆组合",
+                "港台男星", "港台女星", "港台组合",
+                "欧美男星", "欧美女星", "欧美组合",
+                "日韩男星", "日韩女星", "日韩组合", "神秘歌星",
+            )
+        )
         currentCategoryIndex = 0
         updateCategories()
         browsePage = 0
-        loadSingerList("全部")
+        loadSingerList("全部歌手")
     }
 
     private fun loadSingerList(type: String?, query: String = activeSearchQuery) {
@@ -8960,14 +8965,19 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun singerFilter(category: String?): Pair<String, String> = when (category) {
-        "大陆男" -> "大陆" to "男"
-        "大陆女" -> "大陆" to "女"
-        "港台男" -> "港台" to "男"
-        "港台女" -> "港台" to "女"
-        "中国组合" -> "中国" to "组合"
-        "外国组合" -> "外国" to "组合"
-        else -> "" to ""
+    private fun singerFilter(category: String?): Pair<String, String> {
+        // 同步時 Mark 已拆入 singers.area/type（大陆/港台/欧美/日韩/其他 × 男歌手/女歌手/组合），
+        // 已同步舊目錄直接可用，唔使重新同步。神秘歌星 Mark 無地區，area 落「其他」。
+        if (category.isNullOrEmpty() || category == "全部歌手" || category == "全部") return "" to ""
+        if (category == "神秘歌星") return "其他" to ""
+        val area = listOf("大陆", "港台", "欧美", "日韩").firstOrNull { category.startsWith(it) } ?: ""
+        val type = when {
+            category.endsWith("男星") -> "男歌手"
+            category.endsWith("女星") -> "女歌手"
+            category.endsWith("组合") -> "组合"
+            else -> ""
+        }
+        return area to type
     }
 
     private fun loadSingerSongs(singerId: String?, singerName: String?) {
