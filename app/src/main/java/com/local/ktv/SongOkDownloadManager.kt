@@ -224,7 +224,7 @@ object SongOkDownloadManager {
         val target = getLocalFile(song)
         val partial = File(target.parentFile, "${target.name}.download")
         target.parentFile?.mkdirs()
-        if (attempt > 0) partial.delete()
+        // 續傳：重試保留已下部分，唔刪檔重下
         pending.remove(key)
         callback?.let { callbacks[key] = it }
         progress[key] = 0
@@ -247,7 +247,7 @@ object SongOkDownloadManager {
                         java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection
                     try {
                         connection.connectTimeout = 15_000
-                        connection.readTimeout = 30_000
+                        connection.readTimeout = 60_000
                         connection.setRequestProperty("Range", "bytes=$start-$wireEnd")
                         connection.setRequestProperty("Accept-Encoding", "identity")
                         val code = connection.responseCode
@@ -381,6 +381,7 @@ object SongOkDownloadManager {
                             out.write(data)
                             downloadedBytes += data.size
                             chunkFailures = 0
+                            expiredAttempts = 0
                             val value = (downloadedBytes * 100 / total).toInt().coerceIn(0, 98)
                             if (progress[key] != value) {
                                 progress[key] = value
@@ -427,7 +428,7 @@ object SongOkDownloadManager {
                     pending.remove(key)
                     progress.remove(key)
                     if (isNetworkFailure(error as? Exception, 0)) networkFailed[key] = song
-                    callbacks.remove(key)?.onDownloadFailed(song, error.message ?: "下載失敗")
+                    callbacks.remove(key)?.onDownloadFailed(song, "下載失敗（已下 ${partial.length()} 字節，進度保留可續傳）：${error.message}")
                 }
             }
         }
@@ -453,7 +454,7 @@ object SongOkDownloadManager {
                 retryOrFail(song, callback, attempt, "file too small: $size", "下载文件异常，已自动清理")
                 return
             }
-            if (TsDecryptor.isEncrypted(downloadedFile)) {
+            if (SongFileValidator.requiresTransportStream(target) && TsDecryptor.isEncrypted(downloadedFile)) {
                 val decrypted = File(downloadedFile.parentFile, "${downloadedFile.name}.decrypted")
                 decrypted.delete()
                 val decryptedOk = TsDecryptor.decryptFile(downloadedFile, decrypted)
