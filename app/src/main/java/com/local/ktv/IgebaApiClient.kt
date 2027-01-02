@@ -161,7 +161,9 @@ object IgebaApiClient {
     fun songs(page: Int, pageSize: Int, filter: JSONObject = JSONObject()): JSONObject {
         // 2026-12-29 實測：空 Filter {} 被伺服器拒（Result=-1「请使用鸿蒙客户端」），
         // Filter 非空先回全量目錄（82,209 首）；PageSize 上限 200，500/1000 回 HTTP 403。
-        val effectiveFilter = if (filter.length() == 0) JSONObject().put("Type", 0) else filter
+        // 2027-01-01 伺服器改接口：{"Type":0} 只回 {"Result":1} 無 List（曲庫同步
+        // 報 No value for List）；非空 Keyword 先回全量（值被忽略，實測 82,209 首）。
+        val effectiveFilter = if (filter.length() == 0) JSONObject().put("Keyword", "x") else filter
         val params = JSONObject()
             .put("UserId", 0)
             .put("Filter", effectiveFilter)
